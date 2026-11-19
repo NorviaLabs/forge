@@ -2,8 +2,8 @@
 //!
 //! Forge does not ship or download a browser. It uses one the user already
 //! has: the program named in `[browser] executable`, or the first known
-//! Chromium-family program found on `PATH`. The candidate table is per
-//! operating system, so adding macOS is a second table, not new logic.
+//! Chromium-family program: one on `PATH` on Linux, one in `/Applications` on
+//! macOS.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -54,12 +54,38 @@ pub const LINUX_CANDIDATES: &[BrowserCandidate] = &[
     },
 ];
 
+/// macOS candidates, in order of preference: each app bundle's executable.
+// shortcut: `/Applications` only, add `~/Applications` when users ask.
+pub const MACOS_CANDIDATES: &[BrowserCandidate] = &[
+    BrowserCandidate {
+        name: "Google Chrome",
+        program: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    },
+    BrowserCandidate {
+        name: "Chromium",
+        program: "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    },
+    BrowserCandidate {
+        name: "Brave",
+        program: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    },
+    BrowserCandidate {
+        name: "Microsoft Edge",
+        program: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    },
+    BrowserCandidate {
+        name: "Vivaldi",
+        program: "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+    },
+];
+
 /// The candidates for the running operating system.
 pub fn candidates() -> &'static [BrowserCandidate] {
     if cfg!(target_os = "linux") {
         LINUX_CANDIDATES
+    } else if cfg!(target_os = "macos") {
+        MACOS_CANDIDATES
     } else {
-        // macOS and Windows look in their application folders; not yet.
         &[]
     }
 }
@@ -111,7 +137,7 @@ pub fn discover(
 /// `Google Chrome, Chromium, Brave, …` without repeats.
 fn install_hint() -> String {
     let mut names: Vec<&str> = Vec::new();
-    for candidate in LINUX_CANDIDATES {
+    for candidate in candidates() {
         if !names.contains(&candidate.name) {
             names.push(candidate.name);
         }
@@ -128,9 +154,19 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string());
     candidates()
         .iter()
-        .find(|candidate| candidate.program == file)
+        .find(|candidate| Path::new(candidate.program).file_name() == Some(OsStr::new(&file)))
         .map(|candidate| candidate.name.to_string())
         .unwrap_or(file)
+}
+
+/// A candidate's program: an absolute app-bundle executable, or a name on
+/// `PATH`.
+fn candidate_path(candidate: &BrowserCandidate, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    let program = Path::new(candidate.program);
+    if program.is_absolute() {
+        return is_executable(program).then(|| program.to_path_buf());
+    }
+    find_on_path(candidate.program, path_var)
 }
 
 fn find_on_path(program: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
@@ -146,7 +182,7 @@ pub fn discover_all(path_var: Option<&OsStr>) -> Vec<FoundBrowser> {
     let mut found: Vec<FoundBrowser> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     for candidate in candidates() {
-        let Some(path) = find_on_path(candidate.program, path_var) else {
+        let Some(path) = candidate_path(candidate, path_var) else {
             continue;
         };
         // `chromium-browser` is often a link to `chromium`: list it once.
@@ -280,6 +316,33 @@ mod tests {
             "{text}"
         );
         assert!(discover(None, None).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_looks_in_the_applications_folder() {
+        let programs: Vec<&str> = candidates().iter().map(|c| c.program).collect();
+        assert_eq!(
+            programs[0],
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        );
+        assert!(programs
+            .iter()
+            .all(|program| program.starts_with("/Applications/")));
+        // The display name comes from the bundle executable, not the file name.
+        assert_eq!(
+            display_name(Path::new(
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+            )),
+            "Brave"
+        );
+        let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        let found = discover(Some(chrome.to_str().unwrap()), None);
+        if chrome.exists() {
+            assert_eq!(found.unwrap().name, "Google Chrome");
+        } else {
+            assert!(matches!(found, Err(DiscoveryError::ConfiguredMissing(_))));
+        }
     }
 
     #[test]

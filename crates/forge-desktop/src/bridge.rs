@@ -3551,9 +3551,9 @@ pub async fn computer_use_settings() -> Result<crate::computer_use::ComputerUseS
             browsers,
             forge_screen::session_support().and_then(|()| forge_screen::connect().map(drop)),
             crate::computer_use::web_check_support(
-                cfg!(target_os = "linux"),
+                cfg!(any(target_os = "linux", target_os = "macos")),
                 forge_tools::sandbox::availability().map_err(|unavailable| unavailable.reason()),
-                forge_tools::sandbox::relay_available(),
+                forge_tools::sandbox::ingress_supported(),
             ),
         ))
     })
@@ -3574,7 +3574,13 @@ pub async fn save_computer_use_settings(
     tokio::task::spawn_blocking(move || {
         let path = forge_config::user_config_file()
             .ok_or_else(|| "there is no user configuration directory".to_string())?;
-        crate::computer_use::save(&path, settings, &project_roots)
+        let saved = crate::computer_use::save(&path, settings, &project_roots)?;
+        if saved.desktop.enabled {
+            // macOS shows its Screen Recording and Accessibility prompts here,
+            // where the user asked for desktop control.
+            forge_screen::request_permissions();
+        }
+        Ok(saved)
     })
     .await
     .map_err(|error| error.to_string())?

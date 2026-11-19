@@ -88,7 +88,9 @@ export function settingsModel(view) {
     browserProblem,
     showWindow: !browser.headless,
     desktopEnabled: !!desktop.enabled,
-    desktopDisabled: !!view?.desktop_unsupported,
+    // A permission the user can grant keeps the toggle usable, so turning it
+    // on can show the system prompts.
+    desktopDisabled: !!view?.desktop_unsupported && !view?.desktop_needs_permission,
     desktopNote: view?.desktop_unsupported
       || "The agent can see your screen and use your mouse and keyboard, after you allow it for each turn.",
   };

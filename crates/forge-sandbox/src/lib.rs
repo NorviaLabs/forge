@@ -397,6 +397,15 @@ pub fn relay_available() -> bool {
     socat_path().is_some()
 }
 
+/// Whether an app can be offered to the host while it runs confined.
+///
+/// Linux needs socat, which relays the app's port out of its network
+/// namespace. macOS binds the app's own loopback port and the Seatbelt
+/// profile allows only that one.
+pub fn ingress_supported() -> bool {
+    cfg!(target_os = "macos") || (cfg!(target_os = "linux") && relay_available())
+}
+
 /// Where `socat` lives, if it is installed.
 ///
 /// Used as the relay that makes the egress proxy reachable from inside the
@@ -1322,11 +1331,6 @@ fn deny_read_rule(deny: &ReadDeny) -> Option<String> {
 /// Apple Event sending remains denied so confined commands cannot drive
 /// unconfined GUI apps.
 pub fn seatbelt_profile(policy: &SandboxPolicy) -> Option<String> {
-    // No inbound rule exists yet: build nothing rather than a sandbox in
-    // which the app could not be reached.
-    if policy.ingress.is_some() {
-        return None;
-    }
     let canonical_root = policy.workspace_root.canonicalize().ok()?;
     let root = sbpl_literal(&canonical_root)?;
     let mut profile = String::from(
@@ -1436,6 +1440,22 @@ pub fn seatbelt_profile(policy: &SandboxPolicy) -> Option<String> {
     // then — only when an egress proxy exists — one hole to its loopback port.
     // Order matters as ever: the allow must follow the deny to take effect.
     profile.push_str("(deny network*)\n");
+    // An app offered to the host: it may listen on its own loopback port and
+    // talk to itself there (some dev servers do). Nothing else on loopback
+    // becomes reachable, and a bind to 0.0.0.0 is still denied, so the app
+    // never leaves this machine.
+    if let Some(ingress) = &policy.ingress {
+        let port = ingress.port;
+        profile.push_str(&format!(
+            "(allow network-bind (local ip \"localhost:{port}\"))\n"
+        ));
+        profile.push_str(&format!(
+            "(allow network-inbound (local ip \"localhost:{port}\"))\n"
+        ));
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
     if let Some(port) = policy.egress_proxy_port {
         profile.push_str(&format!(
             "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
@@ -3381,15 +3401,31 @@ mod relay_tests {
         }
     }
 
-    /// The Seatbelt profile has no inbound rule yet: no sandbox is built
-    /// for a policy with an ingress, so nothing runs half-configured.
+    /// macOS lets the app listen on its own port and nothing else.
     #[test]
-    fn macos_builds_no_profile_with_an_ingress() {
+    fn the_seatbelt_profile_allows_only_the_ingress_port() {
         let ws = workspace();
         let dir = workspace();
         let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        assert!(seatbelt_profile(&policy).is_none());
-        assert!(seatbelt_profile(&SandboxPolicy::for_workspace(ws.path())).is_some());
+        let profile = seatbelt_profile(&policy).expect("a profile with an ingress");
+        let deny = profile.find("(deny network*)").unwrap();
+        for rule in [
+            r#"(allow network-bind (local ip "localhost:5173"))"#,
+            r#"(allow network-inbound (local ip "localhost:5173"))"#,
+            r#"(allow network-outbound (remote ip "localhost:5173"))"#,
+        ] {
+            let at = profile
+                .find(rule)
+                .unwrap_or_else(|| panic!("missing {rule}"));
+            assert!(at > deny, "{rule} must follow the deny");
+        }
+        assert!(!profile.contains("localhost:5174"));
+        assert!(
+            !profile.contains(r#"(local ip "*:"#),
+            "never every interface"
+        );
+        let plain = seatbelt_profile(&SandboxPolicy::for_workspace(ws.path())).unwrap();
+        assert!(!plain.contains("network-bind"), "{plain}");
     }
 
     /// The socket's directory is writable inside (the relay creates the
@@ -3504,6 +3540,8 @@ mod relay_tests {
     /// What a command leaves behind — a `&` child, a `setsid` child — stops
     /// when the command returns, instead of writing on unseen.
     #[test]
+    // Process namespaces are Linux-only; Seatbelt cannot isolate them.
+    #[cfg(target_os = "linux")]
     fn leftovers_stop_when_the_command_returns() {
         if availability().is_err() {
             return;
@@ -3549,6 +3587,7 @@ mod relay_tests {
 
     /// The sandbox sees its own processes only, not the host's.
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_command_sees_only_its_own_processes() {
         let Some(output) = run_confined("ls /proc | grep -c '^[0-9]'") else {
             return;

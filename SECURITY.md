@@ -244,7 +244,10 @@ In scope:
   policy refuses
 - Web check reaching beyond the app: the checker browser reaching any other
   host or local service, or the host side of the app's relay connecting to
-  anything but the app's own socket
+  anything but the app's own socket. On macOS the app listens on the host's
+  loopback itself (there is no network namespace), so another local process
+  can reach that one port too, as it can any dev server; the checker is still
+  confined to the app's exact address
 - Vulnerabilities in our dependency set that are reachable from Forge
 
 Out of scope:
@@ -261,6 +264,9 @@ Out of scope:
 
 - Prefer a disposable clone for unfamiliar repositories. The sandbox confines a
   command's reach; it does not make an untrusted build safe to run.
+- On macOS, desktop control needs Screen Recording and Accessibility
+  permission. Forge asks for both when you turn it on and refuses to act
+  without them.
 - On Linux, keep `bubblewrap` and `socat` installed — without them Forge cannot
   confine anything and drops to asking about every command.
   bubblewrap also needs unprivileged user namespaces: Ubuntu 24.04 restricts

@@ -50,6 +50,15 @@ pub fn launch_args(options: &LaunchOptions) -> Vec<String> {
         "--disable-background-networking".into(),
         "--disable-component-update".into(),
         "--disable-default-apps".into(),
+        // The rest of the browser's own calls (safe browsing, autofill,
+        // variations, sign-in and translation) are neither the page's nor
+        // the user's: silence them rather than list them as blocked hosts.
+        "--disable-client-side-phishing-detection".into(),
+        "--disable-component-extensions-with-background-pages".into(),
+        "--disable-domain-reliability".into(),
+        "--metrics-recording-only".into(),
+        "--no-service-autorun".into(),
+        "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions,PasswordLeakDetection".into(),
         format!("--window-size={WINDOW_WIDTH},{WINDOW_HEIGHT}"),
     ];
     if let Some(proxy) = options.proxy {

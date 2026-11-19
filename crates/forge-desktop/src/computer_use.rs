@@ -19,29 +19,33 @@ pub struct ComputerUseSettingsView {
     pub browsers: Vec<FoundBrowser>,
     /// Shown under "Browser" when nothing can be started.
     pub browser_problem: Option<String>,
-    /// Why desktop control cannot run here; the toggle is disabled with it.
+    /// Why desktop control cannot run here; the toggle is disabled with it,
+    /// unless the user can grant a permission to fix it.
     pub desktop_unsupported: Option<String>,
+    /// The blocker is a system permission: turning the setting on shows the
+    /// prompts instead of leaving the toggle disabled.
+    pub desktop_needs_permission: bool,
     /// Why web check cannot run here (besides a missing browser); the
     /// toggle is disabled with it.
     pub web_check_unsupported: Option<String>,
 }
 
-/// Whether web check can run on this machine: Linux, a working sandbox,
-/// and socat to relay the app out of it.
+/// Whether web check can run on this machine: Linux or macOS, a working
+/// sandbox, and a way to offer the app out of it (socat on Linux).
 pub fn web_check_support(
-    linux: bool,
+    platform: bool,
     sandbox: Result<(), String>,
-    relay: bool,
+    ingress: bool,
 ) -> Result<(), String> {
-    if !linux {
-        return Err("Web check runs on Linux for now.".into());
+    if !platform {
+        return Err("Web check runs on Linux and macOS for now.".into());
     }
     if let Err(reason) = sandbox {
         return Err(format!(
             "Needs the sandbox, which is not available here: {reason}"
         ));
     }
-    if !relay {
+    if !ingress {
         return Err(
             "Needs socat, which relays the app out of the sandbox. Install it (for example \
              `apt install socat`)."
@@ -87,6 +91,10 @@ pub fn settings_view(
         settings,
         browsers,
         browser_problem,
+        desktop_needs_permission: desktop
+            .as_ref()
+            .err()
+            .is_some_and(Unsupported::needs_permission),
         desktop_unsupported: desktop.err().map(|reason| reason.to_string()),
         web_check_unsupported: web_check.err(),
     }
@@ -176,13 +184,13 @@ mod tests {
         }
     }
 
-    /// Web check needs Linux, the sandbox and socat; each missing piece is
-    /// named, the most basic first.
+    /// Web check needs Linux or macOS, the sandbox and an ingress; each
+    /// missing piece is named, the most basic first.
     #[test]
     fn web_check_support_names_what_is_missing() {
         assert_eq!(web_check_support(true, Ok(()), true), Ok(()));
-        let not_linux = web_check_support(false, Ok(()), true).unwrap_err();
-        assert!(not_linux.contains("Linux"), "{not_linux}");
+        let platform = web_check_support(false, Ok(()), true).unwrap_err();
+        assert!(platform.contains("Linux"), "{platform}");
         let no_sandbox =
             web_check_support(true, Err("bubblewrap is not installed".into()), true).unwrap_err();
         assert!(
@@ -233,6 +241,23 @@ mod tests {
         assert_eq!(view.browsers, vec![chrome()]);
         assert_eq!(view.browser_problem, None);
         assert_eq!(view.desktop_unsupported, None);
+        assert!(!view.desktop_needs_permission);
+    }
+
+    #[test]
+    fn a_missing_permission_keeps_the_setting_reachable() {
+        let view = settings_view(
+            ComputerUseSettings::default(),
+            vec![chrome()],
+            Err(Unsupported::ScreenRecording),
+            Ok(()),
+        );
+        assert!(view.desktop_needs_permission);
+        assert!(view
+            .desktop_unsupported
+            .as_deref()
+            .unwrap()
+            .contains("Screen Recording"));
     }
 
     #[test]

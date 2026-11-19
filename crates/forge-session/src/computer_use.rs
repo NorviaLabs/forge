@@ -380,7 +380,7 @@ mod tests {
             mine.web.browser_path().is_some(),
             "the browser control row's program"
         );
-        let supported = cfg!(target_os = "linux") && forge_tools::sandbox::relay_available();
+        let supported = forge_tools::sandbox::ingress_supported();
         for tool in forge_browser::WEB_TOOL_NAMES {
             assert_eq!(
                 offered(&opened).contains(&tool.to_string()),

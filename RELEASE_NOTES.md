@@ -28,7 +28,7 @@ clicks), `browser_type`, `browser_press_key`, `browser_scroll`,
 - A "Browser open" strip above the composer, **Close browser** there and in
   the command palette.
 
-### New: desktop control (Linux, X11)
+### New: desktop control (Linux X11 and macOS)
 
 The agent can see your primary display and use your mouse and keyboard:
 `desktop_screenshot`, `desktop_click`, `desktop_move`, `desktop_scroll`,
@@ -40,8 +40,10 @@ The agent can see your primary display and use your mouse and keyboard:
 - **Move the mouse to take control back.** **Stop** above the composer and
   the command palette end it too. One session holds the screen at a time.
 - The agent can never click or type into Forge's own window, nor into a
-  window whose owner cannot be told (needs the X-Resource extension).
-- Wayland and macOS are reported as unsupported.
+  window whose owner cannot be told.
+- Linux needs X11 (Wayland is reported as unsupported) and the X-Resource
+  extension for window owners. macOS needs Screen Recording (capture) and
+  Accessibility (input) permission; turning the setting on shows both prompts.
 
 ### New: web check — the agent proves its web UI works
 
@@ -49,7 +51,8 @@ After changing a web app, the agent can run it and check its pages.
 
 - **`app_start {command, port}`** starts the app **in the sandbox** (same
   network permissions and approval rules as `bash`), waits until it answers,
-  and offers it to this machine on a random `127.0.0.1` port while it runs.
+  and offers it to this machine: on a random `127.0.0.1` port on Linux, on the
+  app's own `127.0.0.1` port on macOS (the only one the sandbox allows).
   If it exits or never answers, the agent gets its last output lines and a
   hint when the output names another port.
 - **`web_check`** opens pages of that app in a separate headless browser that
@@ -65,9 +68,9 @@ After changing a web app, the agent can run it and check its pages.
 - The app appears in **Activity** with **Stop** and **Open in your browser**;
   the command palette has **Stop the app** and **Open the app in your
   browser**. One app runs at a time; it stops with the session.
-- **On by default** where it can run: Linux, with a Chrome-family browser and
-  `socat`. Turn it off in **Settings → Computer use** or with
-  `[web_check] enabled = false` in your user config.
+- **On by default** where it can run: Linux and macOS, with a Chrome-family
+  browser (and `socat` on Linux). Turn it off in **Settings → Computer use**
+  or with `[web_check] enabled = false` in your user config.
 - A project can describe its app in `forge.toml` (shown to the agent as the
   project's own words; only plain values are accepted):
 
@@ -124,14 +127,17 @@ for long-running work and `app_start` for a web app.
 ### Requirements
 
 - Browser control and web check: an installed Chromium-family browser.
-- Web check: Linux with bubblewrap and socat (the installer and CI already
-  provide both).
-- Desktop control: Linux with X11 and the X-Resource extension (Xorg has it).
+- Web check: a sandbox (bubblewrap on Linux, Seatbelt on macOS); Linux also
+  needs `socat` (the installer and CI already provide both).
+- Desktop control: Linux with X11 and the X-Resource extension (Xorg has
+  it), or macOS with Screen Recording and Accessibility permission.
 
 ### Known limitations
 
-- Web check and desktop control are Linux only. On macOS, a sandboxed
-  command's process group is stopped, but a child that leaves the group can
-  outlive it (no process namespaces there).
+- On macOS, a sandboxed command's process group is stopped, but a child that
+  leaves the group can outlive it (there are no process namespaces there).
+  Process isolation, for commands and for apps, stays Linux only.
+- On macOS a web app listening on `0.0.0.0` or `::1` is refused by the
+  sandbox; start it on `127.0.0.1`.
 - App output and console messages are marked as untrusted data for the model
   but are not scrubbed of secrets, like command output.

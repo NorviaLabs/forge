@@ -122,8 +122,20 @@ pub enum Unsupported {
     NoDisplay,
     #[error("Desktop control is not available on {0} yet.")]
     Platform(&'static str),
+    #[error("Needs Screen Recording permission for Forge: System Settings → Privacy & Security → Screen Recording, then reopen Forge.")]
+    ScreenRecording,
+    #[error("Needs Accessibility permission for Forge: System Settings → Privacy & Security → Accessibility, then reopen Forge.")]
+    Accessibility,
     #[error("Could not use the display: {0}")]
     Connect(String),
+}
+
+impl Unsupported {
+    /// Whether the user can fix this by granting a system permission (so
+    /// the setting stays reachable, to show the prompts).
+    pub fn needs_permission(&self) -> bool {
+        matches!(self, Self::ScreenRecording | Self::Accessibility)
+    }
 }
 
 /// Decide whether this session can be controlled, from its environment,
@@ -140,7 +152,7 @@ pub fn session_support(env: &dyn Fn(&str) -> Option<String>) -> Result<(), Unsup
         }
         Ok(())
     } else if cfg!(target_os = "macos") {
-        Err(Unsupported::Platform("macOS"))
+        Ok(())
     } else {
         Err(Unsupported::Platform(std::env::consts::OS))
     }
@@ -208,6 +220,12 @@ mod tests {
             ])),
             Err(Unsupported::Wayland)
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_has_a_display_without_an_environment() {
+        assert_eq!(session_support(&|_| None), Ok(()));
     }
 
     #[test]

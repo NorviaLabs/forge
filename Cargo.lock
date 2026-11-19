@@ -1762,6 +1762,9 @@ name = "forge-screen"
 version = "0.1.0-beta.11"
 dependencies = [
  "async-trait",
+ "core-foundation",
+ "core-graphics",
+ "foreign-types",
  "forge-config",
  "forge-test-support",
  "forge-tools",

@@ -40,22 +40,52 @@ impl Drop for CountDrop {
     }
 }
 
-async fn serve(socket: std::path::PathBuf) -> AppExit {
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            continue;
-        };
-        tokio::spawn(async move {
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf).await;
-            let _ = stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
-                )
-                .await;
-        });
+/// Serve on the app's socket on Linux (the relay connects there) and on its
+/// loopback port on macOS (there is no relay).
+/// A port nothing is listening on, for the app's own server.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn serve(socket: std::path::PathBuf, port: u16) -> AppExit {
+    #[cfg(target_os = "linux")]
+    {
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                continue;
+            };
+            tokio::spawn(hello(stream));
+        }
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = socket;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            tokio::spawn(hello(stream));
+        }
+    }
+}
+
+async fn hello<S>(mut stream: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut buf = [0u8; 1024];
+    let _ = stream.read(&mut buf).await;
+    let _ = stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+        .await;
 }
 
 #[async_trait]
@@ -75,12 +105,12 @@ impl AppRunner for FakeRunner {
         let exit = match request.command.as_str() {
             "serve" => {
                 log.push(format!("ready on http://localhost:{}/\n", request.port).as_bytes());
-                serve(socket).await
+                serve(socket, request.port).await
             }
             "serve-slowly" => {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 log.push(b"ready\n");
-                serve(socket).await
+                serve(socket, request.port).await
             }
             "crash" => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -93,7 +123,7 @@ impl AppRunner for FakeRunner {
             }
             "exit-later" => {
                 tokio::select! {
-                    exit = serve(socket) => exit,
+                    exit = serve(socket, request.port) => exit,
                     _ = tokio::time::sleep(Duration::from_millis(800)) => {
                         log.push(b"shutting down\n");
                         AppExit::Exited(Some(0))
@@ -279,11 +309,12 @@ async fn get(origin: std::net::SocketAddr) -> Option<String> {
 async fn app_start_runs_the_app_and_waits_until_it_answers() {
     let dir = tempdir().unwrap();
     let (mut session, runner) = session(dir.path()).await;
+    let port = free_port();
     let result = apply(
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve-slowly", "port": 5173}),
+        json!({"command": "serve-slowly", "port": port}),
     )
     .await;
     assert_eq!(
@@ -296,7 +327,7 @@ async fn app_start_runs_the_app_and_waits_until_it_answers() {
     assert!(first.starts_with("serve-slowly · ready in "), "{first}");
 
     let app = session.tool_ctx.web_app.get().expect("the app is recorded");
-    assert_eq!(app.port, 5173);
+    assert_eq!(app.port, port);
     assert_eq!(app.command, "serve-slowly");
     assert!(first.ends_with(&app.origin.to_string()), "{first}");
     assert!(
@@ -311,16 +342,21 @@ async fn app_start_runs_the_app_and_waits_until_it_answers() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].status, BackgroundTaskStatus::Running);
     assert_eq!(tasks[0].label, "App · serve-slowly");
-    let BackgroundTaskKind::App { command, port, url } = &tasks[0].kind else {
+    let BackgroundTaskKind::App {
+        command,
+        port: task_port,
+        url,
+    } = &tasks[0].kind
+    else {
         unreachable!()
     };
-    assert_eq!((command.as_str(), *port), ("serve-slowly", 5173));
+    assert_eq!((command.as_str(), *task_port), ("serve-slowly", port));
     assert_eq!(url, &app.origin.to_string());
 
     // The run was given a private socket directory and the call id.
     let runs = runner.runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].1, 5173);
+    assert_eq!(runs[0].1, port);
     assert_eq!(runs[0].3.as_deref(), Some("c1"));
 }
 
@@ -336,7 +372,7 @@ fn the_socket_directory_goes_when_the_app_task_is_dropped() {
             &mut session,
             "c1",
             "app_start",
-            json!({"command": "serve", "port": 3000}),
+            json!({"command": "serve", "port": free_port()}),
         )
         .await;
         let socket_dir = runner.runs.lock().unwrap()[0].2.clone();
@@ -374,7 +410,7 @@ async fn the_socket_directory_is_out_of_the_sandboxs_reach() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve", "port": 3000}),
+        json!({"command": "serve", "port": free_port()}),
     )
     .await;
     let socket_dir = runner.runs.lock().unwrap()[0].2.clone();
@@ -406,7 +442,7 @@ async fn app_stop_stops_it_as_succeeded() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve", "port": 3000}),
+        json!({"command": "serve", "port": free_port()}),
     )
     .await;
     let origin = session.tool_ctx.web_app.get().unwrap().origin;
@@ -448,7 +484,7 @@ async fn stopping_the_task_from_activity_is_a_stop() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve", "port": 3000}),
+        json!({"command": "serve", "port": free_port()}),
     )
     .await;
     let task = app_tasks(&session)[0].clone();
@@ -469,11 +505,16 @@ async fn stopping_the_task_from_activity_is_a_stop() {
 async fn a_second_start_replaces_the_first() {
     let dir = tempdir().unwrap();
     let (mut session, runner) = session(dir.path()).await;
+    let first_port = free_port();
+    let mut second_port = free_port();
+    while second_port == first_port {
+        second_port = free_port();
+    }
     apply(
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve", "port": 3000}),
+        json!({"command": "serve", "port": first_port}),
     )
     .await;
     let first = session.tool_ctx.web_app.get().unwrap();
@@ -481,7 +522,7 @@ async fn a_second_start_replaces_the_first() {
         &mut session,
         "c2",
         "app_start",
-        json!({"command": "serve", "port": 3001}),
+        json!({"command": "serve", "port": second_port}),
     )
     .await;
     let second = session.tool_ctx.web_app.get().unwrap();
@@ -514,7 +555,7 @@ async fn an_app_that_exits_before_answering_fails_with_its_output() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "crash", "port": 5173}),
+        json!({"command": "crash", "port": free_port()}),
     )
     .await;
     assert!(!result.outcome.is_success(), "{:?}", result.outcome);
@@ -546,21 +587,25 @@ async fn an_app_that_never_answers_times_out_with_a_hint() {
     let dir = tempdir().unwrap();
     let (mut session, runner) = session(dir.path()).await;
     session.set_web_ready_timeout(Duration::from_secs(1));
+    let port = free_port();
     let result = apply(
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "silent", "port": 5173}),
+        json!({"command": "silent", "port": port}),
     )
     .await;
     assert!(!result.outcome.is_success());
     let lines: Vec<&str> = result.content.lines().collect();
-    assert_eq!(lines[0], "failed · nothing answered on port 5173 after 1 s");
+    assert_eq!(
+        lines[0],
+        format!("failed · nothing answered on port {port} after 1 s")
+    );
     assert!(result.content.contains("last lines of the app's output:"));
     assert!(
         result
             .content
-            .ends_with("hint: the app says it listens on 5174 — pass port: 5174"),
+            .contains("hint: the app says it listens on 5174 — pass port: 5174"),
         "{}",
         result.content
     );
@@ -568,7 +613,10 @@ async fn an_app_that_never_answers_times_out_with_a_hint() {
     let BackgroundTaskStatus::Failed { error } = wait_terminal(&mut session, task.id).await else {
         panic!("never answering is a failure");
     };
-    assert!(error.contains("did not answer on port 5173"), "{error}");
+    assert!(
+        error.contains(&format!("did not answer on port {port}")),
+        "{error}"
+    );
     assert_eq!(
         runner.dropped.load(Ordering::SeqCst),
         1,
@@ -585,7 +633,7 @@ async fn an_app_that_exits_later_fails_and_is_forgotten() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "exit-later", "port": 5173}),
+        json!({"command": "exit-later", "port": free_port()}),
     )
     .await;
     assert!(session.tool_ctx.web_app.get().is_some());
@@ -607,31 +655,31 @@ async fn quoted_app_output_is_marked_as_data() {
     let dir = tempdir().unwrap();
     let (mut session, _) = session(dir.path()).await;
     session.set_web_ready_timeout(Duration::from_secs(1));
-    for (id, command, first, quoted) in [
-        ("c1", "serve-slowly", "serve-slowly · ready in ", "  ready"),
-        (
-            "c2",
-            "crash",
-            "failed · the app exited with code 1",
-            "  Error: Cannot find module 'vite'",
-        ),
+    for (id, command, quoted) in [
+        ("c1", "serve-slowly", "  ready"),
+        ("c2", "crash", "  Error: Cannot find module 'vite'"),
         // The app indents this line itself; quoting adds two spaces.
-        (
-            "c3",
-            "silent",
-            "failed · nothing answered on port 5173",
-            "    VITE ready",
-        ),
+        ("c3", "silent", "    VITE ready"),
     ] {
+        let port = free_port();
+        let first = match command {
+            "serve-slowly" => "serve-slowly · ready in ".to_string(),
+            "crash" => "failed · the app exited with code 1".to_string(),
+            _ => format!("failed · nothing answered on port {port}"),
+        };
         let result = apply(
             &mut session,
             id,
             "app_start",
-            json!({"command": command, "port": 5173}),
+            json!({"command": command, "port": port}),
         )
         .await;
         let lines: Vec<&str> = result.content.lines().collect();
-        assert!(lines[0].starts_with(first), "{command}: {}", result.content);
+        assert!(
+            lines[0].starts_with(&first),
+            "{command}: {}",
+            result.content
+        );
         let marker = lines.iter().position(|line| *line == MARKER);
         let quote = lines.iter().position(|line| *line == quoted);
         assert!(
@@ -670,7 +718,7 @@ async fn a_start_the_journal_cannot_record_starts_nothing() {
         .begin_model_response_application(call_response(
             "c1",
             "app_start",
-            json!({"command": "serve", "port": 3000}),
+            json!({"command": "serve", "port": free_port()}),
         ))
         .await;
     assert!(application.is_err(), "the turn fails");
@@ -689,7 +737,7 @@ async fn an_app_that_cannot_start_says_why() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "unstartable", "port": 5173}),
+        json!({"command": "unstartable", "port": free_port()}),
     )
     .await;
     assert!(!result.outcome.is_success());
@@ -728,7 +776,7 @@ async fn retiring_the_session_stops_the_app() {
         &mut session,
         "c1",
         "app_start",
-        json!({"command": "serve", "port": 3000}),
+        json!({"command": "serve", "port": free_port()}),
     )
     .await;
     let task = app_tasks(&session)[0].clone();
@@ -754,7 +802,7 @@ async fn a_restart_shows_the_app_as_interrupted() {
             &mut session,
             "c1",
             "app_start",
-            json!({"command": "serve", "port": 3000}),
+            json!({"command": "serve", "port": free_port()}),
         )
         .await;
         session.session_id
@@ -794,7 +842,7 @@ async fn app_start_meets_the_shell_rules() {
         .begin_model_response_application(call_response(
             "c1",
             "app_start",
-            json!({"command": "serve", "port": 3000}),
+            json!({"command": "serve", "port": free_port()}),
         ))
         .await
         .unwrap();

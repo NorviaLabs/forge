@@ -1,13 +1,14 @@
-//! A fixture web app served on a Unix socket behind the real ingress
-//! relay, the way a sandboxed app is reached from the host.
+//! A fixture web app on a Unix socket behind the real ingress relay (Linux),
+//! or on its own loopback port (macOS), the way a sandboxed app is reached.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use forge_tools::ingress::IngressRelay;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 fn page(status: &str, body: &str) -> (String, String, String) {
     (
@@ -41,6 +42,7 @@ fn route(path: &str, other: u16) -> (String, String, String) {
             "200 OK",
             "<!doctype html><title>Asset</title><img src=\"/nope.png\" alt=\"x\">",
         ),
+        "/favicon.ico" => ("204 No Content".into(), "text/plain".into(), String::new()),
         "/500" => page(
             "500 Internal Server Error",
             "<!doctype html><title>Error</title><p>Internal Server Error</p>",
@@ -100,7 +102,9 @@ fn route(path: &str, other: u16) -> (String, String, String) {
 
 pub struct App {
     pub origin: SocketAddr,
+    #[cfg(target_os = "linux")]
     _relay: IngressRelay,
+    #[cfg(target_os = "linux")]
     _dir: tempfile::TempDir,
     /// Requests something else on the host received from the page.
     pub other_hits: Arc<AtomicUsize>,
@@ -124,47 +128,74 @@ async fn other_service() -> (u16, Arc<AtomicUsize>) {
     (port, hits)
 }
 
+async fn serve_stream<S>(stream: S, other_port: u16)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    answer(BufReader::new(read), &mut write, other_port).await;
+}
+
+async fn answer<R, W>(mut reader: R, write: &mut W, other_port: u16)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line.trim_end().is_empty() {
+            break;
+        }
+    }
+    let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+    let path = path.split('?').next().unwrap_or("/");
+    if path == "/api/data" || path.starts_with("/slow") {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let (status, kind, body) = route(path, other_port);
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = write.write_all(response.as_bytes()).await;
+    let _ = write.shutdown().await;
+}
+
 pub async fn app() -> App {
     let (other_port, other_hits) = other_service().await;
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("app.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let (read, mut write) = stream.into_split();
-                let mut reader = BufReader::new(read);
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
-                    return;
-                }
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).await.unwrap_or(0) == 0
-                        || line.trim_end().is_empty()
-                    {
-                        break;
-                    }
-                }
-                let path = request_line.split_whitespace().nth(1).unwrap_or("/");
-                let path = path.split('?').next().unwrap_or("/");
-                if path == "/api/data" || path.starts_with("/slow") {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                }
-                let (status, kind, body) = route(path, other_port);
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = write.write_all(response.as_bytes()).await;
-                let _ = write.shutdown().await;
-            });
-        }
-    });
-    let relay = IngressRelay::start(socket).await.unwrap();
+    #[cfg(target_os = "linux")]
+    let (origin, relay, dir) = {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve_stream(stream, other_port));
+            }
+        });
+        let relay = IngressRelay::start(socket).await.unwrap();
+        (relay.addr(), relay, dir)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let origin = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve_stream(stream, other_port));
+            }
+        });
+        origin
+    };
     App {
-        origin: relay.addr(),
+        origin,
+        #[cfg(target_os = "linux")]
         _relay: relay,
+        #[cfg(target_os = "linux")]
         _dir: dir,
         other_hits,
         other_port,

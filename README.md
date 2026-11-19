@@ -659,8 +659,11 @@ follows new tabs and dismisses dialogs.
 **Desktop control** (`desktop_screenshot`, `desktop_click`, `desktop_move`,
 `desktop_scroll`, `desktop_type`, `desktop_key`) lets the agent see your
 primary display and use your mouse and keyboard. It needs a model that can see
-images, and it works on Linux with X11 (a Wayland session is reported as
-unsupported; macOS is not supported yet).
+images, and it works on Linux with X11 and on macOS. On Linux a Wayland
+session is reported as unsupported. On macOS Forge needs **Screen Recording**
+and **Accessibility** permission: turning desktop control on in Settings shows
+both system prompts, and System Settings → Privacy & Security lists them if the
+prompt was dismissed.
 
 - The first use in a turn asks you, saying what the agent will see, where the
   screenshots go, and when control ends. Control lasts until the turn ends;
@@ -670,8 +673,8 @@ unsupported; macOS is not supported yet).
 - **Move the mouse to take control back**: the agent stops and must ask again.
   **Stop** above the composer and the command palette end it too.
 - The agent can never click or type into Forge's own window, nor into a window
-  whose owner Forge cannot tell (this needs the X server's X-Resource
-  extension, which Xorg has). Typing stops if Forge's window takes the focus.
+  whose owner Forge cannot tell. Typing stops if Forge's window takes the
+  focus.
 - The browser sends nothing around the gateway: no direct WebRTC traffic, no
   DNS lookups of its own, no QUIC. Hosts a page pulls in that your permissions
   do not allow are blocked without asking (the tool output lists them); only
@@ -685,9 +688,9 @@ capability. Unattended runs (`forge bench --approve-all`) refuse both consents.
 ## Web check
 
 After changing a web UI, the agent can run the app and prove its pages work.
-Web check is **on by default** (Linux for now) and needs a Chrome-family
-browser and `socat`; turn it off in **Settings → Computer use** or in your user
-config:
+Web check is **on by default** where it can run — Linux and macOS — and needs
+a Chrome-family browser (`socat` too on Linux); turn it off in **Settings →
+Computer use** or in your user config:
 
 ```toml
 # <user config dir>/forge/config.toml
@@ -697,15 +700,17 @@ enabled = false
 
 - **`app_start`** `{command, port}` starts the app **in the sandbox**, like any
   command (same network permissions, same approval rules as `bash`), and
-  waits until it answers on `port`. Forge offers it to this machine only on a
-  random `127.0.0.1` port while it runs: the app itself stays sandboxed. If it
-  exits or never answers, the agent gets its last output lines, and a hint when
-  the output names another port. The app shows in **Activity** with **Stop**
+  waits until it answers on `port`. On Linux Forge offers it to this machine
+  on a random `127.0.0.1` port while it runs; on macOS the app listens on its
+  own `127.0.0.1` port, the only one the sandbox allows. Either way the app
+  itself stays sandboxed, and it must listen on `127.0.0.1` rather than
+  `0.0.0.0`. If it exits or never answers, the agent gets its last output
+  lines, and a hint when the output names another port. The app shows in **Activity** with **Stop**
   and **Open in your browser** (also in the command palette); one app runs at
   a time, and it stops with the session.
 - **`web_check`** opens pages of that app in a separate headless browser that
-  can reach **only the app**: other hosts, and other services on this machine,
-  are blocked and listed but do not fail the check. Per page it waits until
+  can reach **only the app's exact address**: other hosts, and other services
+  on this machine, are blocked and listed but do not fail the check. Per page it waits until
   the page settles, runs optional steps (`click`, `type`, `press`, by CSS
   selector or `text=Label`) and expectations (text visible, selector visible,
   title contains), at 1280×800 and optionally 390×844. It fails on an HTTP error, a

@@ -491,15 +491,46 @@ mod tests {
         }
     }
 
-    fn can_relay() -> bool {
-        crate::sandbox::availability().is_ok() && crate::sandbox::relay_available()
+    /// Where the sandbox can offer a confined app to the host.
+    fn can_serve_app() -> bool {
+        crate::sandbox::availability().is_ok() && crate::sandbox::ingress_supported()
     }
 
-    /// Where the sandbox cannot relay an app out, nothing starts, and the
+    /// GET `path` from the app: through its socket on Linux, on its own
+    /// loopback port on macOS.
+    async fn get_app(ingress: &std::path::Path, port: u16, path: &str) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::io::{Read, Write};
+            let socket = ingress.join(crate::sandbox::INGRESS_SOCKET_NAME);
+            let mut stream = crate::ingress::connect_app_socket(&socket).ok()?;
+            let _ = stream.write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes());
+            let mut body = String::new();
+            let _ = stream.read_to_string(&mut body);
+            return (!body.is_empty()).then_some(body);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let _ = ingress;
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .ok()?;
+            stream
+                .write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes())
+                .await
+                .ok()?;
+            let mut body = String::new();
+            stream.read_to_string(&mut body).await.ok()?;
+            (!body.is_empty()).then_some(body)
+        }
+    }
+
+    /// Where the sandbox cannot offer an app out, nothing starts, and the
     /// reason names what is missing.
     #[tokio::test]
-    async fn without_the_relay_the_app_does_not_start() {
-        if can_relay() {
+    async fn without_an_ingress_the_app_does_not_start() {
+        if can_serve_app() {
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
@@ -528,10 +559,9 @@ mod tests {
     /// A confined app answers through its socket, its output reaches the
     /// log, and dropping the run stops it.
     #[tokio::test]
-    async fn a_confined_app_is_served_through_its_socket_until_dropped() {
-        use std::io::{Read, Write};
-        if !can_relay() {
-            return; // needs bubblewrap and socat (CI installs both)
+    async fn a_confined_app_is_served_until_dropped() {
+        if !can_serve_app() {
+            return; // needs the sandbox and its ingress (CI installs both)
         }
         let workspace = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -552,16 +582,13 @@ mod tests {
         );
         let log = request.log.clone();
         let run = tokio::spawn(async move { SandboxedAppRunner.run(request).await });
-        let socket = ingress.path().join(forge_sandbox::INGRESS_SOCKET_NAME);
         let mut body = String::new();
         for _ in 0..100 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let Ok(mut stream) = crate::ingress::connect_app_socket(&socket) else {
+            let Some(answer) = get_app(ingress.path(), port, "/index.html").await else {
                 continue;
             };
-            let _ = stream.write_all(b"GET /index.html HTTP/1.0\r\n\r\n");
-            body.clear();
-            let _ = stream.read_to_string(&mut body);
+            body = answer;
             if body.contains("served from the sandbox") {
                 break;
             }
@@ -577,13 +604,7 @@ mod tests {
         let mut stopped = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let answered = crate::ingress::connect_app_socket(&socket).is_ok_and(|mut stream| {
-                let _ = stream.write_all(b"GET / HTTP/1.0\r\n\r\n");
-                let mut out = String::new();
-                let _ = stream.read_to_string(&mut out);
-                !out.is_empty()
-            });
-            if !answered {
+            if get_app(ingress.path(), port, "/").await.is_none() {
                 stopped = true;
                 break;
             }
@@ -593,8 +614,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_that_exits_reports_its_code_and_output() {
-        if !can_relay() {
-            return; // needs bubblewrap and socat (CI installs both)
+        if !can_serve_app() {
+            return; // needs the sandbox and its ingress (CI installs both)
         }
         let workspace = tempfile::tempdir().unwrap();
         let ingress = tempfile::tempdir().unwrap();

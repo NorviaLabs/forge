@@ -68,6 +68,9 @@ test("the settings section disables what cannot apply and says why", () => {
   assert.equal(none.desktopDisabled, true);
   assert.equal(none.desktopNote, "Needs an X11 session. This is a Wayland session.");
 
+  const permission = settingsModel({ ...view, desktop_unsupported: "Needs Accessibility permission for Forge.", desktop_needs_permission: true });
+  assert.equal(permission.desktopDisabled, false, "the user can grant this by turning it on");
+
   const chosen = settingsModel({ ...view, settings: { ...view.settings, browser: { enabled: true, executable: "/opt/vivaldi/vivaldi", headless: false } } });
   assert.equal(chosen.selectedBrowser, "/opt/vivaldi/vivaldi");
   assert.ok(chosen.browserOptions.some((o) => o.value === "/opt/vivaldi/vivaldi"), "a chosen program is listed");

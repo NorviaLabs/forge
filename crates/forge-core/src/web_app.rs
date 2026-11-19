@@ -117,7 +117,7 @@ impl AgentSession {
 
     /// Run apps with `runner` instead of the sandbox (tests).
     #[cfg(test)]
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn set_app_runner(&mut self, runner: Arc<dyn AppRunner>) {
         self.web_app.runner = runner;
     }
@@ -240,17 +240,48 @@ impl AgentSession {
             }
         };
         let socket = dir.path().join(forge_tools::sandbox::INGRESS_SOCKET_NAME);
-        let relay = match IngressRelay::start(socket).await {
-            Ok(relay) => relay,
-            Err(error) => {
-                drop(dir);
-                return Ok(ToolOutput::failed_exit(
-                    format!("failed · could not open a port for the app on this machine: {error}"),
-                    None,
-                ));
+        // Linux: the app is in a network namespace, so a relay offers it on a
+        // random host port. macOS: no namespace, the app listens on its own
+        // loopback port (the sandbox allows that one), and the host connects
+        // to it directly.
+        let relay: Option<IngressRelay> = {
+            #[cfg(target_os = "linux")]
+            {
+                match IngressRelay::start(socket).await {
+                    Ok(relay) => Some(relay),
+                    Err(error) => {
+                        drop(dir);
+                        return Ok(ToolOutput::failed_exit(
+                            format!(
+                                "failed · could not open a port for the app on this machine: \
+                                 {error}"
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = socket;
+                None
             }
         };
-        let origin = relay.addr();
+        let origin = match relay.as_ref() {
+            Some(relay) => relay.addr(),
+            None => {
+                // The app will bind this exact port: if something else holds
+                // it, the readiness probe would answer for the wrong program.
+                if let Err(error) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    drop(dir);
+                    return Ok(ToolOutput::failed_exit(
+                        format!("failed · port {port} is already in use on this machine: {error}"),
+                        None,
+                    ));
+                }
+                std::net::SocketAddr::from(([127, 0, 0, 1], port))
+            }
+        };
         let label = format!("App · {}", crate::truncate(&command, 60));
         let cancel = CancellationToken::new();
         let id = self.tasks.background.spawn_slot(
@@ -438,6 +469,12 @@ impl AgentSession {
             text.push_str(&format!(
                 "\nhint: the app says it listens on {other} — pass port: {other}"
             ));
+        }
+        if cfg!(target_os = "macos") {
+            text.push_str(
+                "\nhint: the sandbox only allows the app to listen on 127.0.0.1:{port}, so start \
+                 it on 127.0.0.1 rather than 0.0.0.0 or ::1.",
+            );
         }
         ToolOutput::failed_exit(text, None)
     }

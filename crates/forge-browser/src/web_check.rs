@@ -46,8 +46,9 @@ pub struct WebCheckOptions {
     pub extra_args: Vec<String>,
     /// `PATH` to look for a browser on; the process's when `None`.
     pub path_var: Option<OsString>,
-    /// Offer the tools only where the sandbox can relay an app out
-    /// (socat on Linux). Tests that bring their own app turn it off.
+    /// Offer the tools only where the sandbox can offer an app out (socat
+    /// on Linux; the app's own loopback port on macOS). Tests that bring
+    /// their own app turn it off.
     pub require_relay: bool,
     /// How long a checker browser may sit unused before it is closed (the
     /// next check starts another).
@@ -147,8 +148,8 @@ impl WebCheckManager {
     /// On, on a platform that can run it, with a browser to start.
     pub fn is_available(&self) -> bool {
         lock(&self.settings).0.enabled
-            && cfg!(target_os = "linux")
-            && (!self.options.require_relay || forge_tools::sandbox::relay_available())
+            && cfg!(any(target_os = "linux", target_os = "macos"))
+            && (!self.options.require_relay || forge_tools::sandbox::ingress_supported())
             && self.found().is_ok()
     }
 
@@ -1192,7 +1193,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn availability_follows_the_setting_and_the_machine() {
         let dir = fake_browser_dir();
         let manager = manager(false, &dir);
@@ -1203,8 +1203,8 @@ mod tests {
         manager.set_config(WebCheckConfig { enabled: true }, BrowserConfig::default());
         assert_eq!(
             tools.iter().all(|tool| tool.is_available(&ctx)),
-            cfg!(target_os = "linux"),
-            "Linux only for now"
+            forge_tools::sandbox::ingress_supported(),
+            "only where a confined app can be offered out"
         );
         assert!(manager.browser_path().is_some());
 
@@ -1219,9 +1219,9 @@ mod tests {
         assert!(manager.browser_path().is_none());
     }
 
-    /// Where the relay cannot run, no app can be offered: not available.
+    /// Where no app can be offered out, the tools are not available.
     #[test]
-    fn no_relay_means_no_tools() {
+    fn no_ingress_means_no_tools() {
         let dir = fake_browser_dir();
         let manager = WebCheckManager::new(
             WebCheckConfig { enabled: true },
@@ -1235,7 +1235,7 @@ mod tests {
         );
         assert_eq!(
             manager.is_available(),
-            cfg!(target_os = "linux") && forge_tools::sandbox::relay_available()
+            forge_tools::sandbox::ingress_supported()
         );
     }
 

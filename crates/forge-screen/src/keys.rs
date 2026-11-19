@@ -1,7 +1,7 @@
 //! Key chords (`ctrl+s`, `Return`, `alt+Tab`) as X keysyms.
 //!
-//! Keysyms are the X11 vocabulary; a macOS backend maps the same
-//! [`KeyChord`] to virtual key codes.
+//! Keysyms are the shared vocabulary: Linux X11 maps them to keycodes, and
+//! the macOS backend maps the same [`KeyChord`] to virtual key codes.
 
 /// A few well-known keysyms.
 pub mod keysym {

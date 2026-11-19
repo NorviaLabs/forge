@@ -106,7 +106,7 @@
         </div>
         {#if choosingProgram}
           <form class="row sub" onsubmit={(event) => { event.preventDefault(); saveComputer({ browser: { executable: programPath } }); }}>
-            <input class="field" bind:value={programPath} placeholder="/usr/bin/chromium" aria-label="Browser program, full path" />
+            <input class="field" bind:value={programPath} placeholder="Full path to a Chrome, Chromium, Brave, Edge or Vivaldi program" aria-label="Browser program, full path" />
             <button class="btn" type="submit">Use</button>
             <button class="btn" type="button" onclick={() => (choosingProgram = false)}>Cancel</button>
           </form>
