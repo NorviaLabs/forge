@@ -120,6 +120,9 @@
     "allow-save-computer-use-settings",
     "allow-close-browser",
     "allow-stop-screen-control",
-    "allow-open-app"
+    "allow-open-app",
+    "allow-devtool-status",
+    "allow-devtool-install",
+    "allow-devtool-rebuild"
   ]
 }

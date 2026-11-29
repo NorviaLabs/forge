@@ -175,6 +175,13 @@
   let detailsOpen = $state(false);
   let helpOpen = $state(false);
   let settingsOpen = $state(false);
+  // Dev tools: install this build, or rebuild from source and relaunch. Only a
+  // debug build answers `available`, so a release bundle shows nothing.
+  let devtool = $state(null);
+  let devtoolLog = $state([]);
+  let devtoolStage = $state("");
+  let devtoolError = $state("");
+  let devtoolOpen = $derived(devtoolLog.length > 0 || !!devtoolError || !!devtool?.busy);
   // Which Settings section to open at ("remote" from the footer), or null.
   let settingsSection = $state(null);
   // Remote control's latest status, pushed by the backend on every change.
@@ -1283,6 +1290,37 @@
     await command("stop_session", { sessionId: session.session_id });
   }
 
+  async function loadDevtool() {
+    try {
+      devtool = await invoke("devtool_status");
+    } catch {
+      // A release build without the commands, or a test boundary: no entries.
+      devtool = null;
+    }
+  }
+
+  // Both actions stream `devtool_progress` while they run; the dialog shows the
+  // last lines so a multi-minute build is not a silent window.
+  function onDevtoolProgress(progress) {
+    devtoolStage = progress.stage;
+    if (progress.stage === "failed") {
+      devtoolError = progress.message;
+      return;
+    }
+    devtoolLog = [...devtoolLog.slice(-200), progress.message];
+  }
+
+  async function devtoolRun(name, label) {
+    devtoolError = "";
+    devtoolLog = [label];
+    devtoolStage = name === "devtool_install" ? "installing" : "building";
+    try {
+      await invoke(name);
+    } catch (cause) {
+      devtoolError = String(cause);
+    }
+  }
+
   function forgetAttention(id) {
     if (!attention[id]) return;
     const { [id]: ignored, ...rest } = attention;
@@ -2011,6 +2049,11 @@
     }).then((stop) => {
       unlisten = stop;
     });
+    let unlistenDevtool = null;
+    listen("devtool_progress", (event) => onDevtoolProgress(event.payload)).then((stop) => {
+      unlistenDevtool = stop;
+    });
+    loadDevtool();
     (async () => {
       try {
         const status = await invoke("trust_status");
@@ -2043,6 +2086,7 @@
       window.removeEventListener("keydown", onKeydown);
       window.removeEventListener("focus", syncSession);
       unlisten?.();
+      unlistenDevtool?.();
     };
   });
 </script>
@@ -2133,6 +2177,21 @@
             <hr />
             <button type="button" role="menuitem" onclick={() => fromMore(() => (settingsOpen = true))}>Settings</button>
             <button type="button" role="menuitem" onclick={() => fromMore(() => (helpOpen = true))}>Help and shortcuts</button>
+            {#if devtool?.available}
+              <hr />
+              <button
+                type="button"
+                role="menuitem"
+                title={devtool.problem ?? devtool.sourceRoot}
+                onclick={() => fromMore(() => devtoolRun("devtool_install", `Installing ${devtool.bundle ?? "this build"}`))}
+              >{devtool.installed ? "Reinstall in ~/Applications" : "Install as an app"}<span class="menu-note">copy this build to ~/Applications</span></button>
+              <button
+                type="button"
+                role="menuitem"
+                title={devtool.problem ?? `Rebuild ${devtool.profile} from ${devtool.sourceRoot}`}
+                onclick={() => fromMore(() => devtoolRun("devtool_rebuild", `Rebuilding from ${devtool.sourceRoot}`))}
+              >Rebuild and reload<span class="menu-note">{devtool.profile} · {devtool.sourceRoot ? devtool.sourceRoot.split("/").pop() : "no source"}</span></button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -2652,6 +2711,27 @@
     </div>
   {/if}
 
+  {#if devtoolOpen}
+    <div class="modal">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="devtool-title" tabindex="-1" use:modal={{ onClose: () => { if (!devtoolStage || ["failed", "installed", "rebuilt"].includes(devtoolStage)) { devtoolLog = []; devtoolError = ""; devtoolStage = ""; } } }}>
+        <h2 id="devtool-title">
+          {devtoolError ? "Dev tools failed" : devtoolStage === "installed" ? "Installed" : devtoolStage === "rebuilt" ? "Rebuilt" : devtoolStage === "installing" ? "Installing…" : "Building…"}
+        </h2>
+        {#if devtoolError}
+          <p class="dialog-error" role="alert">{devtoolError}</p>
+        {:else if devtoolStage === "rebuilt"}
+          <p>The new build replaces this app and relaunches it.</p>
+        {/if}
+        <pre class="devtool-log mono" aria-live="polite">{devtoolLog.slice(-40).join("\n")}</pre>
+        <div class="dialog-actions">
+          <button class="btn" type="button" disabled={!["failed", "installed", "rebuilt"].includes(devtoolStage)} onclick={() => { devtoolLog = []; devtoolError = ""; devtoolStage = ""; }}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   {#if attachOpen}
     <div class="modal">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="attach-title" tabindex="-1" use:modal={{ onClose: () => (attachOpen = false), busy: attachBusy }}>
@@ -2963,6 +3043,8 @@
 {/if}
 
 <style>
+  .devtool-log { max-height: 40vh; overflow: auto; margin: 0 0 12px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-deep); color: var(--secondary); white-space: pre-wrap; }
+
   .git-confirm { z-index: 45; }
   .child-dialog { width: min(58rem, calc(100vw - 48px)); max-height: 82vh; display: flex; flex-direction: column; }
   .child-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

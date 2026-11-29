@@ -370,7 +370,10 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         bridge::save_computer_use_settings,
         bridge::close_browser,
         bridge::stop_screen_control,
-        bridge::open_app
+        bridge::open_app,
+        crate::devtool::devtool_status,
+        crate::devtool::devtool_install,
+        crate::devtool::devtool_rebuild
     ]
 }
 

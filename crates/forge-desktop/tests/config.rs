@@ -208,7 +208,14 @@ fn every_registered_handler_is_on_the_allowlist_and_vice_versa() {
     let end = start + startup[start..].find(']').unwrap();
     let registered: BTreeSet<String> = startup[start + "tauri::generate_handler![".len()..end]
         .split(',')
-        .map(|item| item.trim().trim_start_matches("bridge::").to_string())
+        // Every handler is qualified (`bridge::name`); keep its last segment.
+        .map(|item| {
+            item.trim()
+                .rsplit("::")
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
         .filter(|item| !item.is_empty())
         .collect();
     let allowed: BTreeSet<String> = DESKTOP_COMMANDS.iter().map(|c| c.to_string()).collect();

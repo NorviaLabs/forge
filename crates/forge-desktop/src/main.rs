@@ -13,6 +13,7 @@ mod agents;
 mod bridge;
 mod commands_list;
 mod computer_use;
+mod devtool;
 mod github;
 mod last_turn;
 mod pinned;
