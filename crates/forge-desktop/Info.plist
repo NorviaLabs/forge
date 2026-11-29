@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Usage strings for the TCC prompts Forge can trigger. macOS shows these
+	     verbatim the first time the app asks for each kind of access. Keys are
+	     merged over the ones Tauri generates. -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Forge captures the screen so the agent can see what you see when you ask it to.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Forge reads and writes files in your Desktop folder when an agent session works in a project there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Forge reads and writes files in your Documents folder when an agent session works in a project there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Forge reads and writes files in your Downloads folder when an agent session works in a project there.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT licensed. See LICENSE.</string>
+</dict>
+</plist>

@@ -105,6 +105,30 @@ command line that opens it. The desktop crate's build script builds the web UI
 (`crates/forge-desktop/ui`) when its sources change. Set `FORGE_SKIP_UI_BUILD=1`
 to use a UI you built yourself.
 
+### Build the macOS app bundle
+
+`cargo build` produces the bare `forge-desktop` binary. To get `Forge.app`,
+build the bundle (this needs the Tauri CLI, which is not a workspace
+dependency, so `npx` fetches it on demand):
+
+```sh
+cd crates/forge-desktop
+npx -y @tauri-apps/cli@2 build --bundles app,dmg
+```
+
+That writes `Forge.app` and a `.dmg` to `target/release/bundle/`. The build
+signs ad-hoc, which is enough to run locally; it is not notarized, so anyone
+who downloads the `.dmg` has to right-click the app and choose Open the
+first time.
+
+`forge` looks for the app at `~/Applications/Forge.app` and
+`/Applications/Forge.app`, so a copy to either makes `forge` launch the
+bundled app instead of a separately built binary:
+
+```sh
+cp -R target/release/bundle/macos/Forge.app /Applications/
+```
+
 ## Start Forge
 
 Run Forge from the repository you want the agent to work in:

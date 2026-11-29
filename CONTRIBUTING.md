@@ -24,6 +24,15 @@ cargo build --locked
 The desktop app's build script also needs Node.js and pnpm (through Corepack),
 and on Linux the WebKitGTK and GTK development packages.
 
+To run the app the way users do, build the macOS bundle instead of the bare
+binary (`crates/forge-desktop`'s `tauri.conf.json` enables it, ad-hoc signed):
+
+```sh
+cd crates/forge-desktop
+npx -y @tauri-apps/cli@2 build --bundles app,dmg
+open target/release/bundle/macos/Forge.app
+```
+
 Forge is a Rust workspace. The desktop app is `crates/forge-desktop` (Tauri, with its Svelte UI in `ui/`), the `forge` command is `crates/forge-cli`, and the agent loop is in `crates/forge-core`. Architecture is documented in `docs/architecture.md`, which describes the shipped implementation; planned and partially built work is in `docs/roadmap.md`.
 
 ## Making changes

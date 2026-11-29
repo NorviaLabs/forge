@@ -118,6 +118,48 @@ fn self_test_builds_have_their_own_identity_and_the_same_security() {
     assert_ne!(patch["identifier"], json("tauri.conf.json")["identifier"]);
 }
 
+/// The app ships as a real macOS bundle: `forge` looks for `Forge.app` in
+/// `/Applications` and `~/Applications`, so bundling stays on, and every icon
+/// the bundler is told to read must exist or the build fails late.
+#[test]
+fn the_bundle_is_enabled_with_icons_that_exist() {
+    let config = json("tauri.conf.json");
+    let bundle = &config["bundle"];
+    assert_eq!(bundle["active"], true);
+    assert_eq!(bundle["category"], "DeveloperTool");
+    let targets: Vec<&str> = bundle["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target.as_str().unwrap())
+        .collect();
+    assert_eq!(targets, vec!["app", "dmg"]);
+    let icons = bundle["icon"].as_array().unwrap();
+    assert!(!icons.is_empty(), "the bundle must name its icons");
+    for icon in icons {
+        let path = crate_dir().join(icon.as_str().unwrap());
+        assert!(path.is_file(), "missing bundle icon {path:?}");
+    }
+    assert_eq!(bundle["macOS"]["signingIdentity"], "-");
+}
+
+/// The usage strings live in one plist that the bundle merges over Tauri's.
+#[test]
+fn the_bundle_carries_usage_strings_for_the_access_it_asks_for() {
+    let config = json("tauri.conf.json");
+    let path = config["bundle"]["macOS"]["infoPlist"].as_str().unwrap();
+    let plist = std::fs::read_to_string(crate_dir().join(path)).unwrap();
+    for key in [
+        "NSScreenCaptureUsageDescription",
+        "NSDesktopFolderUsageDescription",
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+    ] {
+        let entry = format!("<key>{key}</key>");
+        assert!(plist.contains(&entry), "Info.plist is missing {key}");
+    }
+}
+
 #[test]
 fn the_only_capability_grants_exactly_forge_commands_and_listen() {
     let entries: Vec<String> = std::fs::read_dir(crate_dir().join("capabilities"))
