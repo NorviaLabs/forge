@@ -6,6 +6,7 @@
 const SOURCE_TEXT = {
   ranked: "ranked best",
   fallback: "fallback",
+  recovery: "retried on fallback",
   stepped_up: "stepped up after a failed turn",
   stepped_down: "stepped down after two good turns",
 };

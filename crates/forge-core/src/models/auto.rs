@@ -137,7 +137,7 @@ impl AutoModel {
                 Some(LadderMove::Up)
             }
             TurnEnd::Succeeded => {
-                self.successes += 1;
+                self.successes = self.successes.saturating_add(1);
                 if self.position == 0 || self.successes < SUCCESSES_TO_STEP_DOWN {
                     return None;
                 }
@@ -159,6 +159,8 @@ pub enum AutoSource {
     Ranked,
     /// The fallback: thin evidence, or no ranking.
     Fallback,
+    /// The configured fallback after the provider rejected a request.
+    Recovery,
     /// Above the start, after a failed turn.
     SteppedUp,
     /// Above the start, but lower than before, after successful turns.
@@ -170,6 +172,7 @@ impl AutoSource {
         match self {
             Self::Ranked => "ranked",
             Self::Fallback => "fallback",
+            Self::Recovery => "recovery",
             Self::SteppedUp => "stepped_up",
             Self::SteppedDown => "stepped_down",
         }
@@ -314,6 +317,7 @@ pub(crate) struct AutoController {
     /// The ladder's length, when Auto chose the model of the turn in
     /// progress.
     turn_steps: Option<usize>,
+    recovered: bool,
 }
 
 impl AutoController {
@@ -356,6 +360,7 @@ impl AutoController {
     /// `None` with Auto off.
     pub(crate) fn on_turn_start(&mut self, turn: AutoTurnStart<'_>) -> Option<AutoTurn> {
         self.turn_steps = None;
+        self.recovered = false;
         let auto = self.state.clone()?;
         let start = match &self.advisor {
             Some(advisor) => advisor.start(&auto.fallback),
@@ -426,6 +431,9 @@ impl AutoController {
     /// did not start this turn, or is off.
     pub(crate) fn on_turn_end(&mut self, end: TurnEnd) -> Option<AutoModel> {
         let steps = self.turn_steps.take()?;
+        if self.recovered {
+            return None;
+        }
         let auto = self.state.as_mut()?;
         let before = auto.clone();
         auto.after_turn(end, steps.saturating_sub(1));
@@ -434,6 +442,62 @@ impl AutoController {
 }
 
 impl crate::AgentSession {
+    pub(crate) async fn recover_auto_model(
+        &mut self,
+        status: u16,
+    ) -> Result<bool, crate::LoopError> {
+        let auto = &self.models.auto;
+        if auto.turn_steps.is_none() || auto.recovered || self.active_model_tier().is_some() {
+            return Ok(false);
+        }
+        let Some(state) = auto.state() else {
+            return Ok(false);
+        };
+        let current = self.model_selection();
+        let fallback = &state.fallback;
+        let request = crate::ChildModelRequest {
+            model: Some(&fallback.model),
+            reasoning_effort: fallback.reasoning_effort.as_deref(),
+            parent: &current,
+        };
+        let resolved = match &self.child_model_resolver {
+            Some(resolver) => resolver.resolve(&request),
+            None => crate::resolve_child_model_shape(&request),
+        };
+        let Ok(rung) = resolved else { return Ok(false) };
+        if rung.profile_id != fallback.profile_id
+            || (rung.model == current.model
+                && (status == 429 || rung.reasoning_effort == current.reasoning_effort))
+        {
+            return Ok(false);
+        }
+        let decision = AutoDecision {
+            task_id: self.active_task.task_id.0,
+            user_message: self.canonical_user_messages.len(),
+            model: rung.model.clone(),
+            profile_id: rung.profile_id.clone(),
+            reasoning_effort: rung.reasoning_effort.clone(),
+            source: AutoSource::Recovery,
+            step: 0,
+            steps: 1,
+            reason: format!(
+                "HTTP {status} from {}; retrying on the configured fallback",
+                current.model
+            ),
+        };
+        self.journal
+            .append_auto_model(self.session_id, serde_json::json!({ "decision": decision }))
+            .await?;
+        self.apply_resolved_model(&rung);
+        self.record_signal(
+            crate::TurnSignalKind::AutoModel,
+            Some(format!("recovery: {}", decision.reason)),
+        );
+        self.models.auto.recovered = true;
+        self.models.auto.decided(decision);
+        Ok(true)
+    }
+
     /// Install the advisor that chooses where Auto turns start.
     pub fn set_auto_model_advisor(&mut self, advisor: std::sync::Arc<dyn AutoModelAdvisor>) {
         self.install_model_services(crate::ModelServices {

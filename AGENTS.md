@@ -42,6 +42,10 @@ not spend time on it.
   filtered to the modules/behaviors you touched where possible.
 - For significant changes, add or expand targeted test coverage and run those
   new tests plus the directly affected ones.
+- A change to Auto's model choice (`crates/forge-core/src/models/auto.rs`,
+  `stream.rs`, task lifecycle) must also pass
+  `sh scripts/verify-auto-model-tla.sh`; `scripts/verify-auto-model.md` says
+  what it covers and when to update it.
 
 ```sh
 cargo test --package forge-desktop --locked <filter>

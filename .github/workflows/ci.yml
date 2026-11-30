@@ -52,6 +52,11 @@ jobs:
           FORGE_REQUIRE_COMPUTER_TESTS: "1"
       - name: Test the web UI helpers
         run: cd crates/forge-desktop/ui && node --test src/*.test.js
+      # Auto's model choice is a state machine. The Rust tests above cover the
+      # implementation; this covers the design. Read
+      # scripts/verify-auto-model.md before changing either.
+      - name: Check Auto's model choice with TLC
+        run: sh scripts/verify-auto-model-tla.sh
 
   # Exercise the real webview and verify release builds omit the test harness.
   desktop:

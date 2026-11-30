@@ -53,6 +53,26 @@ impl ModelTierResolver for FakeTiers {
     }
 }
 
+#[tokio::test]
+async fn auto_does_not_retry_after_a_streamed_delta() {
+    let dir = TempDir::new().unwrap();
+    let model = TierModel::new(&[]);
+    let mut session = auto_session(
+        dir.path(),
+        model.clone(),
+        ranked_start("test/http-422", None),
+    )
+    .await;
+    let (tx, events) = std::sync::mpsc::channel();
+    let result = session
+        .run_user_message_with_stream("partial", Some(tx))
+        .await;
+    assert!(matches!(result, Err(crate::LoopError::Model(error)) if error.status() == Some(422)));
+    assert_eq!(model.models(), ["test/http-422"]);
+    assert!(events.try_iter().any(|event| matches!(event,
+        forge_types::ModelStreamEvent::TextDelta { text } if text == "partial")));
+}
+
 #[derive(Debug, Clone)]
 struct Seen {
     model: String,
@@ -94,6 +114,39 @@ impl TierModel {
 
 #[async_trait]
 impl ModelClient for TierModel {
+    async fn complete_with_stream(
+        &self,
+        request: ModelRequest,
+        stream: Option<forge_model::StreamEventTx>,
+    ) -> Result<ModelResponse, ModelError> {
+        if request.model == "test/http-422"
+            && request.messages.iter().any(|m| m.content == "partial")
+        {
+            if let Some(stream) = &stream {
+                stream
+                    .send(forge_types::ModelStreamEvent::TextDelta {
+                        text: "partial".into(),
+                    })
+                    .unwrap();
+            }
+        }
+        let response = self.complete(request).await?;
+        if let Some(stream) = stream {
+            if let Some(thinking) = response.thinking.as_ref().filter(|text| !text.is_empty()) {
+                let _ = stream.send(forge_types::ModelStreamEvent::ThinkingDelta {
+                    text: thinking.clone(),
+                });
+            }
+            if !response.text.is_empty() {
+                let _ = stream.send(forge_types::ModelStreamEvent::TextDelta {
+                    text: response.text.clone(),
+                });
+            }
+            let _ = stream.send(forge_types::ModelStreamEvent::MessageEnd);
+        }
+        Ok(response)
+    }
+
     async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelError> {
         let last_user = request
             .messages
@@ -114,6 +167,12 @@ impl ModelClient for TierModel {
         if request.model == "test/broken" {
             return Err(ModelError::Protocol("unexpected end of stream".into()));
         }
+        if let Some(status) = request.model.strip_prefix("test/http-") {
+            return Err(ModelError::ProviderStatus {
+                status: status.parse().unwrap(),
+                detail: "fixture rejection".into(),
+            });
+        }
         let reply = self
             .scripts
             .lock()
@@ -122,6 +181,65 @@ impl ModelClient for TierModel {
             .and_then(VecDeque::pop_front);
         Ok(reply.unwrap_or_else(|| text("done")))
     }
+}
+
+#[tokio::test]
+async fn auto_recovers_from_rate_limits_and_rejections_but_not_outages() {
+    for (status, recovers) in [
+        (400, true),
+        (404, true),
+        (422, true),
+        (429, true),
+        (503, false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let model = TierModel::new(&[("test/small", vec![text("Recovered.")])]);
+        let primary = format!("test/http-{status}");
+        let mut session =
+            auto_session(dir.path(), model.clone(), ranked_start(&primary, None)).await;
+        let result = session
+            .run_user_message_with_stream("one prompt", None)
+            .await;
+        if recovers {
+            assert_eq!(result.unwrap().text, "Recovered.");
+            assert_eq!(model.models(), [primary.as_str(), "test/small"]);
+            assert!(model
+                .seen()
+                .iter()
+                .all(|request| request.last_user == "one prompt"));
+            assert_eq!(
+                session.auto_decisions().last().unwrap().source,
+                crate::AutoSource::Recovery
+            );
+        } else {
+            assert!(
+                matches!(result, Err(crate::LoopError::Model(error)) if error.status() == Some(status))
+            );
+            assert_eq!(model.models(), [primary.as_str()]);
+        }
+        assert_eq!(session.auto_model().unwrap().successes, 0);
+    }
+}
+
+#[tokio::test]
+async fn auto_stops_after_one_failed_fallback() {
+    let dir = TempDir::new().unwrap();
+    let model = TierModel::new(&[]);
+    let mut session = auto_session(
+        dir.path(),
+        model.clone(),
+        ranked_start("test/http-429", None),
+    )
+    .await;
+    session
+        .set_auto_model(fallback_of("test/http-422", None))
+        .await
+        .unwrap();
+    let result = session
+        .run_user_message_with_stream("one prompt", None)
+        .await;
+    assert!(matches!(result, Err(crate::LoopError::Model(error)) if error.status() == Some(422)));
+    assert_eq!(model.models(), ["test/http-429", "test/http-422"]);
 }
 
 /// `bash` without a shell: a command containing `fail` exits 1, anything

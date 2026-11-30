@@ -275,11 +275,23 @@ highest effort, whatever your fallback costs, and work that keeps failing
 (for example tests that cannot pass) keeps Auto there until two turns
 succeed. Each turn's label shows where it is; picking a model ends it.
 
+Before any output has streamed, Auto retries once on its fallback when the
+provider rejects the request outright: HTTP 400, 404, 422 or 429 (a rate
+limit). No tool runs twice, because a rejected request ran nothing. A 429
+needs a fallback that is a different model. Transport failures and 5xx
+outages are not retried, and neither is a request that already streamed text.
+The retry uses the fallback's own effort, is journaled like any Auto turn
+(labelled "retried on fallback"), and says nothing about the ladder. A
+fallback on the same provider that served the 429 usually shares the same
+usage limit, so a retry only helps when it is a different model or provider
+that still has capacity.
+
 You stay in charge: picking a model turns Auto off, and asking for a tier in
 a message ("use your strongest model") still wins for that turn. Each Auto
 turn shows the model and effort it ran on and why (ranked best, fallback,
-stepped up after a failed turn, stepped down after two good turns), and the
-turn's record keeps it as an `auto_model` signal. Auto, its fallback and
+stepped up after a failed turn, stepped down after two good turns, retried
+on fallback), and the turn's record keeps it as an `auto_model` signal. Auto,
+its fallback and
 where it stands on the ladder are saved with the session and survive a
 restart.
 

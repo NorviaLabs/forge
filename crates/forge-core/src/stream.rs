@@ -5,10 +5,14 @@
 //! the final [`ModelResponse`], and so tool-call streaming can surface as turn
 //! events without duplicating provider-specific parsing in the frontend.
 
-use forge_model::StreamEventTx;
+use forge_model::{ModelError, StreamEventTx};
 use forge_types::{ModelResponse, ModelStreamEvent, Usage};
 
 use crate::{AgentSession, LoopError, TurnEvent};
+
+// Auto's retry below and the ladder in `models/auto.rs` are checked by the
+// Rust tests in `models/auto_verify.rs` and the TLA+ model in
+// `verification/auto-model/`. See `scripts/verify-auto-model.md`.
 
 /// Per-model-step state rebuilt from stream events before `apply_model_response`.
 #[derive(Debug, Default, Clone)]
@@ -16,10 +20,12 @@ pub struct ModelStepAccumulator {
     pub text: String,
     pub thinking: String,
     pub usage: Option<Usage>,
+    saw_event: bool,
 }
 
 /// Apply one stream event to the step accumulator.
 pub fn accumulate_stream_event(acc: &mut ModelStepAccumulator, event: &ModelStreamEvent) {
+    acc.saw_event = true;
     match event {
         ModelStreamEvent::TextDelta { text } => acc.text.push_str(text),
         ModelStreamEvent::ThinkingDelta { text } => acc.thinking.push_str(text),
@@ -169,6 +175,26 @@ async fn wait_for_optional_cancel(token: Option<tokio_util::sync::CancellationTo
     token.cancelled().await;
 }
 
+enum ModelAttemptError {
+    Rejected { error: ModelError, status: u16 },
+    Other(LoopError),
+}
+
+impl From<LoopError> for ModelAttemptError {
+    fn from(error: LoopError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl ModelAttemptError {
+    fn into_loop(self) -> LoopError {
+        match self {
+            Self::Rejected { error, .. } => LoopError::Model(error),
+            Self::Other(error) => error,
+        }
+    }
+}
+
 impl AgentSession {
     /// Prepare, complete, and drain stream events for one model step.
     pub async fn run_model_step_with_stream(
@@ -177,6 +203,37 @@ impl AgentSession {
         forward: Option<StreamEventTx>,
     ) -> Result<ModelResponse, LoopError> {
         let req = self.prepare_model_step(turn).await?;
+        match self.stream_model_request(req, forward.clone()).await {
+            Err(ModelAttemptError::Rejected { error, status }) => {
+                if self.turn_cancel_token.is_cancelled() {
+                    return Err(LoopError::Cancelled);
+                }
+                if !self.recover_auto_model(status).await? {
+                    return Err(LoopError::Model(error));
+                }
+                if self.turn_cancel_token.is_cancelled() {
+                    return Err(LoopError::Cancelled);
+                }
+                // The fallback may have a smaller context window, so resolve
+                // compaction again rather than reuse the first request.
+                let req = self.prepare_model_step(turn).await?;
+                self.stream_model_request(req, forward)
+                    .await
+                    .map_err(ModelAttemptError::into_loop)
+            }
+            result => result.map_err(ModelAttemptError::into_loop),
+        }
+    }
+
+    async fn stream_model_request(
+        &mut self,
+        req: forge_model::ModelRequest,
+        forward: Option<StreamEventTx>,
+    ) -> Result<ModelResponse, ModelAttemptError> {
+        if self.turn_cancel_token.is_cancelled() {
+            return Err(LoopError::Cancelled.into());
+        }
+        let allow_recovery = self.model.prompt_transport_key(&req) != "claude-agent";
         let (tx, std_rx) = std::sync::mpsc::channel();
         let (async_tx, mut rx) = tokio::sync::mpsc::channel(STREAM_EVENT_BUFFER_CAPACITY);
         let relay = tokio::task::spawn_blocking(move || {
@@ -217,10 +274,7 @@ impl AgentSession {
                     .join()
                     .await
                     .map_err(|error| LoopError::Other(format!("model task join: {error}")))?
-                    .ok_or(LoopError::Cancelled)?
-                    // Kept typed (same text: `Model` is transparent) so the
-                    // turn record can tell a provider failure from others.
-                    .map_err(LoopError::Model)?;
+                    .ok_or(LoopError::Cancelled)?;
             }
             // `cancel_token` is only ever `Some` for a subagent session (see
             // `AgentSession::cancel_token`'s doc comment); a root turn is
@@ -244,13 +298,21 @@ impl AgentSession {
                 }
                 _ = wait_for_optional_cancel(cancel_token.clone()) => {
                     handle.abort();
-                    return Err(LoopError::Cancelled);
+                    return Err(LoopError::Cancelled.into());
                 }
                 _ = turn_cancel_token.cancelled() => {
                     handle.abort();
-                    return Err(LoopError::Cancelled);
+                    return Err(LoopError::Cancelled.into());
                 }
             }
+        };
+        let recovery_status = match &response {
+            Err(ModelError::ProviderStatus {
+                status: status @ (400 | 404 | 422 | 429),
+                ..
+            }) if allow_recovery => Some(*status),
+            Err(_) => return Err(LoopError::Model(response.unwrap_err()).into()),
+            Ok(_) => None,
         };
         // The relay may be blocked in `blocking_send` because the bounded
         // channel is full. Drain until it closes *before* joining it: joining
@@ -276,7 +338,13 @@ impl AgentSession {
         relay
             .await
             .map_err(|error| LoopError::Other(format!("stream relay join: {error}")))?;
-        Ok(merge_streamed_response(response, &acc))
+        match response {
+            Ok(response) => Ok(merge_streamed_response(response, &acc)),
+            Err(error) => match recovery_status.filter(|_| !acc.saw_event) {
+                Some(status) => Err(ModelAttemptError::Rejected { error, status }),
+                None => Err(LoopError::Model(error).into()),
+            },
+        }
     }
 
     async fn drain_stream_after_response(

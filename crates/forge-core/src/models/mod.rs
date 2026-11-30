@@ -18,3 +18,5 @@ pub(crate) mod wording;
 
 #[cfg(test)]
 mod auto_tests;
+#[cfg(test)]
+mod auto_verify;
