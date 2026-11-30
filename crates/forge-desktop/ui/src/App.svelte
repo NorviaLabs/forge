@@ -4,6 +4,7 @@
   import { invoke } from "./ipc.js";
   import { failureAction } from "./failure.js";
   import { chord, isMac } from "./keys.js";
+  import { PANELS, clampWidth, loadWidths, saveWidths } from "./panels.js";
   import { applyEvent, emptySnapshot, snapshotFrom, waitingNote } from "./session.js";
   import { browserStrip, paletteItems as computerPaletteItems, runningAppTask, screenStrip, tookBackScreen } from "./computer.js";
   import { listen } from "@tauri-apps/api/event";
@@ -174,6 +175,74 @@
   let agentsOpen = $state(false);
   let detailsOpen = $state(false);
   let helpOpen = $state(false);
+  // Widths of the session rail and the changes column, dragged from the
+  // dividers between columns and remembered across launches.
+  let panelWidths = $state(loadWidths());
+  let resizing = $state(null);
+
+  // What the other panels on `name`'s axis already take from the window.
+  function otherSpace(name) {
+    if (name === "rail") return panelWidths.changes;
+    if (name === "changes") return panelWidths.rail;
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar")) || 44;
+    return name === "terminal" ? bar + panelWidths.footer : bar;
+  }
+
+  function setPanelWidth(name, value) {
+    const available = PANELS[name].axis === "x" ? window.innerWidth : window.innerHeight;
+    panelWidths = { ...panelWidths, [name]: clampWidth(name, value, available, otherSpace(name)) };
+  }
+
+  // The rail grows rightwards; the changes column leftwards; the terminal
+  // and the footer upwards.
+  const GROWS = { rail: 1, changes: -1, terminal: -1, footer: -1 };
+
+  function startResize(name, event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const vertical = PANELS[name].axis === "y";
+    const start = vertical ? event.clientY : event.clientX;
+    const startWidth = panelWidths[name];
+    resizing = name;
+    const move = (moved) =>
+      setPanelWidth(name, startWidth + GROWS[name] * ((vertical ? moved.clientY : moved.clientX) - start));
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      resizing = null;
+      saveWidths(panelWidths);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  }
+
+  // Keyboard: arrows nudge by 16px (64 with Shift; 4/16 for the footer),
+  // Home/End jump to the limits, Enter restores the default size.
+  function keyResize(name, event) {
+    const { axis, fallback, min, max } = PANELS[name];
+    const step = (name === "footer" ? 4 : 16) * (event.shiftKey ? 4 : 1);
+    const forward = axis === "x" ? "ArrowRight" : "ArrowDown";
+    const back = axis === "x" ? "ArrowLeft" : "ArrowUp";
+    let next;
+    if (event.key === forward) next = panelWidths[name] + GROWS[name] * step;
+    else if (event.key === back) next = panelWidths[name] - GROWS[name] * step;
+    else if (event.key === "Home") next = min;
+    else if (event.key === "End") next = max;
+    else if (event.key === "Enter") next = fallback;
+    else return;
+    event.preventDefault();
+    setPanelWidth(name, next);
+    saveWidths(panelWidths);
+  }
+
+  function resetPanel(name) {
+    setPanelWidth(name, PANELS[name].fallback);
+    saveWidths(panelWidths);
+  }
   let settingsOpen = $state(false);
   // Dev tools: install this build, or rebuild from source and relaunch. Only a
   // debug build answers `available`, so a release bundle shows nothing.
@@ -2094,7 +2163,25 @@
   });
 </script>
 
-<main class="app" class:focus={currentView.screen !== "session"} data-turn-state={turnState} inert={!booted}>
+{#snippet handle(name, label)}
+  <div
+    class="panel-handle {name} {PANELS[name].axis === 'y' ? 'row' : 'column'}"
+    class:active={resizing === name}
+    role="separator"
+    aria-orientation={PANELS[name].axis === "y" ? "horizontal" : "vertical"}
+    aria-label={label}
+    aria-valuenow={panelWidths[name]}
+    aria-valuemin={PANELS[name].min}
+    aria-valuemax={PANELS[name].max}
+    tabindex="0"
+    title="Drag to resize · double-click to reset"
+    onpointerdown={(event) => startResize(name, event)}
+    ondblclick={() => resetPanel(name)}
+    onkeydown={(event) => keyResize(name, event)}
+  ></div>
+{/snippet}
+
+<main class="app" class:focus={currentView.screen !== "session"} class:resizing data-turn-state={turnState} inert={!booted} style:--rail-w="{panelWidths.rail}px" style:--changes-w="{panelWidths.changes}px" style:--terminal-h="{panelWidths.terminal}px" style:--footer-h="{panelWidths.footer}px">
   <header class={currentView.screen === "session" ? "topbar session-head" : "topbar focus-head"} class:mac={isMac()} data-tauri-drag-region="deep">
     <div class="brand">
       <button bind:this={railButton} type="button" class="icon-btn rail-toggle" aria-label="Sessions" aria-expanded={railOpen} onclick={() => (railOpen = true)}>
@@ -2249,6 +2336,11 @@
     onResume={(session) => { railOpen = false; command("resume_session", { sessionId: session.session_id, currentSessionId: sessionId }); }}
     onNew={openNewSession}
   />
+
+  {#if currentView.screen === "session"}
+    {@render handle("rail", "Resize sessions sidebar")}
+    {@render handle("changes", "Resize changes panel")}
+  {/if}
 
   <section class="center" class:deciding={hasDecision}>
     {#if error}
@@ -2448,6 +2540,9 @@
     {#if TerminalComponent}
       {#each Object.keys(shells) as id (id)}
         <div class="terminal-host {hostClass(id)}">
+          {#if hostClass(id) === "drawer"}
+            {@render handle("terminal", "Resize terminal")}
+          {/if}
           <TerminalComponent
             sessionId={id}
             themeMode={activeTheme?.id ?? "dark"}
@@ -2534,6 +2629,7 @@
     </div>
   {/if}
 
+  {@render handle("footer", "Resize footer")}
   <footer class="statusbar" aria-label="Status">
     {#if currentProject}<span class="sb-item sb-project" title={currentProject.root}>{currentProject.name}</span>{/if}
     {#if sessionId && remoteTarget}
@@ -3051,8 +3147,9 @@
   .child-message pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-size: var(--text-sm); line-height: 20px; }
   .app {
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr) 400px;
-    grid-template-rows: var(--bar) minmax(0, 1fr) 28px;
+    position: relative;
+    grid-template-columns: var(--rail-w, 280px) minmax(0, 1fr) var(--changes-w, 400px);
+    grid-template-rows: var(--bar) minmax(0, 1fr) var(--footer-h, 28px);
     height: 100vh;
     min-height: 0;
     background: var(--bg);
@@ -3060,6 +3157,49 @@
 
   /* A focus screen hides the rail and the changes column and spans the window. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }
+
+  /* Column dividers: a thin hit area straddling each border, drawn only on
+     hover, drag or keyboard focus so the resting layout is unchanged. */
+  .panel-handle {
+    position: absolute;
+    z-index: 5;
+    touch-action: none;
+  }
+  .panel-handle.column {
+    top: var(--bar);
+    bottom: var(--footer-h, 28px);
+    width: 9px;
+    cursor: col-resize;
+  }
+  .panel-handle.row {
+    left: 0;
+    right: 0;
+    height: 9px;
+    cursor: row-resize;
+  }
+  .panel-handle.footer { bottom: calc(var(--footer-h, 28px) - 5px); }
+  /* Inside the terminal drawer, straddling its top border. */
+  .panel-handle.terminal { top: -4px; }
+  .panel-handle.rail { left: calc(var(--rail-w, 280px) - 5px); }
+  .panel-handle.changes { right: calc(var(--changes-w, 400px) - 4px); }
+  .panel-handle::after {
+    content: "";
+    position: absolute;
+    border-radius: 2px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .panel-handle.column::after { top: 0; bottom: 0; left: 3px; width: 3px; }
+  .panel-handle.row::after { left: 0; right: 0; top: 3px; height: 3px; }
+  .panel-handle:hover::after,
+  .panel-handle.active::after,
+  .panel-handle:focus-visible::after { opacity: 0.7; }
+  .panel-handle:focus-visible { outline: none; }
+  /* While dragging, the cursor stays and text below is not selected. */
+  .app.resizing { cursor: col-resize; user-select: none; }
+  .app.resizing:has(.panel-handle.row.active) { cursor: row-resize; }
+  .app.resizing :global(iframe) { pointer-events: none; }
   .app.focus > :global(.sidebar:not(.open)) { display: none; }
 
   .topbar {
@@ -3079,7 +3219,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-width: 280px;
+    min-width: var(--rail-w, 280px);
     flex: none;
     padding: 0 16px;
   }
@@ -3117,7 +3257,8 @@
      what can be acted on underlines on hover. */
   .statusbar {
     grid-column: 1 / -1;
-    display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 12px;
+    /* A taller footer wraps its items onto more lines instead of clipping. */
+    display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: 0 16px; min-width: 0; min-height: 0; overflow: hidden; padding: 0 12px;
     border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: var(--text-xs);
   }
   .sb-item { display: inline-flex; align-items: center; gap: 4px; flex: none; min-width: 0; white-space: nowrap; }
@@ -3281,8 +3422,9 @@
   }
 
   .terminal-host.drawer {
+    position: relative;
     flex: 0 0 auto;
-    height: 18rem;
+    height: var(--terminal-h, 18rem);
   }
 
   .terminal-host.focused {
@@ -3459,13 +3601,15 @@
 
   @media (prefers-reduced-motion: reduce) {
     .project-row { transition: none; }
+    .panel-handle::after { transition: none; }
   }
 
   /* Narrow: the changes column gives its room to the conversation; Files
      in the header still reaches every change. */
   @media (max-width: 1180px) {
-    .app { grid-template-columns: 280px minmax(0, 1fr); }
+    .app { grid-template-columns: var(--rail-w, 280px) minmax(0, 1fr); }
     .app > :global(.changes) { display: none; }
+    .panel-handle.changes { display: none; }
   }
 
   /* Compact: the rail becomes an overlay opened from the header. */
@@ -3485,6 +3629,8 @@
     .target-chip .short { display: inline; }
 
     .rail-toggle { display: inline-grid; }
+
+    .panel-handle.column { display: none; }
 
     .app > :global(.sidebar.open) { z-index: 15; }
   }
