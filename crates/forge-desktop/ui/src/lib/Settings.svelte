@@ -164,7 +164,8 @@
         <button class="link" type="button" aria-label="Manage custom agents" onclick={onAgents}>Manage</button>
       </div>
 
-      <h3>Sandbox permissions</h3>
+      <section class="grants" aria-labelledby="settings-grants">
+      <h3 id="settings-grants">Sandbox permissions</h3>
       <p class="note">What you allowed "always" for each project. Removing one takes effect at once, in open sessions too.</p>
       {#if grantsError}<p class="note error" role="alert">{grantsError}</p>{/if}
       {#if grants && grants.length === 0}
@@ -182,6 +183,7 @@
           {/each}
         {/each}
       {/each}
+      </section>
     </div>
   </div>
 </div>

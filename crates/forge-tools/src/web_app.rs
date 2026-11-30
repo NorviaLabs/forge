@@ -502,12 +502,13 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             use std::io::{Read, Write};
+            let _ = port;
             let socket = ingress.join(crate::sandbox::INGRESS_SOCKET_NAME);
             let mut stream = crate::ingress::connect_app_socket(&socket).ok()?;
             let _ = stream.write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes());
             let mut body = String::new();
             let _ = stream.read_to_string(&mut body);
-            return (!body.is_empty()).then_some(body);
+            (!body.is_empty()).then_some(body)
         }
         #[cfg(not(target_os = "linux"))]
         {

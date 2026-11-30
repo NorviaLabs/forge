@@ -45,6 +45,14 @@ ignore = [
     # `gtk3-macros`) that Tauri uses on Linux. Not a vulnerability, and no
     # release of the chain drops it. Revisit when Tauri moves to a newer gtk-rs.
     { id = "RUSTSEC-2024-0370", reason = "unmaintained only; build-time proc macro via Tauri's gtk-rs 0.18 on Linux, no fixed release" },
+
+    # RUSTSEC-2026-0543 — `chrono` is unmaintained.
+    #
+    # Not a vulnerability, and no maintained release exists. Forge uses chrono
+    # directly for timestamps in nine crates (session, durable, core, types,
+    # remote, ...), so replacing it is a migration to `jiff` or `time`, not a
+    # dependency bump. Revisit by doing that migration.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; used directly across the workspace, no fixed release; migration to jiff/time pending" },
 ]
 
 [bans]

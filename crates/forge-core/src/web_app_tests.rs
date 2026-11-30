@@ -54,9 +54,10 @@ fn free_port() -> u16 {
 async fn serve(socket: std::path::PathBuf, port: u16) -> AppExit {
     #[cfg(target_os = "linux")]
     {
+        let _ = port;
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
             tokio::spawn(hello(stream));
