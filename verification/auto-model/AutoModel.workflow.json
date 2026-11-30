@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Auto model choice",
+    "subtitle": "Choose a model per turn, step up after failure, recover from a rejection once",
+    "output": "verification/auto-model/AutoModel.workflow.html",
+    "visual_preset": "blueprint",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "turn",
+        "label": "One turn",
+        "focus": [
+          "on",
+          "choose",
+          "rung",
+          "end"
+        ],
+        "note": "A new task reuses the ladder position, chooses a start, and runs one rung."
+      },
+      {
+        "id": "recovery",
+        "label": "Rejection recovery",
+        "focus": [
+          "rung",
+          "rejected",
+          "retry"
+        ],
+        "note": "A rejection before any output retries once on the fallback; anything else ends the turn."
+      },
+      {
+        "id": "ladder",
+        "label": "Moving the ladder",
+        "focus": [
+          "choose",
+          "rung",
+          "end"
+        ],
+        "note": "Failed work steps up for the next turn, two successes step down, a neutral turn holds."
+      }
+    ]
+  },
+  "lanes": [
+    {
+      "id": "auto",
+      "label": "Auto state"
+    },
+    {
+      "id": "step",
+      "label": "Model step"
+    },
+    {
+      "id": "end",
+      "label": "Turn end"
+    },
+    {
+      "id": "rejection",
+      "label": "Rejection recovery",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "choose",
+      "label": "Choose",
+      "fromCol": 1,
+      "toCol": 2
+    },
+    {
+      "id": "run",
+      "label": "Run",
+      "fromCol": 3,
+      "toCol": 3
+    },
+    {
+      "id": "judge",
+      "label": "Judge",
+      "fromCol": 4,
+      "toCol": 4
+    }
+  ],
+  "nodes": [
+    {
+      "id": "on",
+      "lane": "auto",
+      "col": 1,
+      "type": "backend",
+      "label": "Auto on",
+      "sublabel": "fallback + position",
+      "tag": "journaled"
+    },
+    {
+      "id": "choose",
+      "lane": "step",
+      "col": 2,
+      "type": "security",
+      "label": "Choose a start",
+      "sublabel": "ranked, else fallback"
+    },
+    {
+      "id": "rung",
+      "lane": "step",
+      "col": 3,
+      "type": "backend",
+      "label": "Run a rung",
+      "sublabel": "min(position, top)"
+    },
+    {
+      "id": "end",
+      "lane": "end",
+      "col": 4,
+      "type": "security",
+      "label": "Turn end",
+      "sublabel": "failed / ok / neutral"
+    },
+    {
+      "id": "rejected",
+      "lane": "rejection",
+      "col": 3,
+      "type": "security",
+      "label": "Rejected",
+      "sublabel": "400 \u00b7 404 \u00b7 422 \u00b7 429"
+    },
+    {
+      "id": "retry",
+      "lane": "rejection",
+      "col": 5,
+      "type": "backend",
+      "label": "Retry",
+      "sublabel": "once per task"
+    }
+  ],
+  "edges": [
+    {
+      "from": "on",
+      "to": "choose",
+      "label": "new task",
+      "role": "main",
+      "labelDy": -20
+    },
+    {
+      "from": "choose",
+      "to": "rung",
+      "label": "ladder[start]",
+      "role": "main",
+      "labelDy": -20
+    },
+    {
+      "from": "rung",
+      "to": "end",
+      "label": "ends",
+      "role": "main",
+      "labelDx": 34,
+      "labelDy": -26
+    },
+    {
+      "from": "rung",
+      "to": "rejected",
+      "label": "400/404/422/429",
+      "role": "branch",
+      "labelDx": -40
+    },
+    {
+      "from": "rejected",
+      "to": "retry",
+      "label": "eligible",
+      "role": "branch",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "rejected",
+      "to": "end",
+      "label": "not eligible",
+      "role": "error",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "from": "retry",
+      "to": "rung",
+      "label": "resend",
+      "role": "return",
+      "fromSide": "top",
+      "toSide": "right"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Choose",
+      "items": [
+        "Ranked best for main-session work, else the fallback",
+        "Ladder: start, higher efforts, then the strong-tier model",
+        "step = min(position, top)"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Turn end",
+      "items": [
+        "work failed: position + 1, capped at the top",
+        "succeeded: two in a row step down",
+        "neutral (provider error, denial, cancel, manual tier): nothing moves",
+        "the next prompt starts a new task on the same position"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Retry rules",
+      "items": [
+        "HTTP 400, 404, 422 or 429, before any output streams",
+        "Auto chose the model, one recovery per task, fallback differs",
+        "5xx or transport fault, output already streamed, manual tier, second rejection, Claude Agent transport"
+      ]
+    }
+  ]
+}
