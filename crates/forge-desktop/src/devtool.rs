@@ -1,16 +1,17 @@
-//! Development plumbing: install the running bundle into `~/Applications` or
-//! `/Applications`, and rebuild the app from source and relaunch it, all from
-//! inside the running app.
+//! Development plumbing: "Rebuild and install" builds the app from its source
+//! tree, puts the result at `/Applications/Forge.app` and relaunches it from
+//! there, all from inside the running app. Run from a build in `target/`, it
+//! installs the app; run from the installed copy, it replaces itself.
 //!
 //! Only debug builds do anything. A release build answers `devtool_status`
-//! with `available: false` and both actions refuse at runtime: a release app
+//! with `available: false` and the action refuses at runtime: a release app
 //! that can overwrite itself with a build from an arbitrary source tree on
 //! disk is a footgun, and the page uses the same answer to hide the entries.
 //! The gate is a runtime check rather than two `#[cfg]`-selected modules, so
 //! the command set is identical in every build and the IPC allowlist, the
 //! isolation hook and the handler cannot drift apart.
 //!
-//! Both actions run a child process and report its output as
+//! The action runs child processes and reports their output as
 //! `devtool_progress` events, because a cold build takes minutes and an IPC
 //! call that waited for it would look like a hang.
 
@@ -24,19 +25,19 @@ use tauri::{AppHandle, Emitter};
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DevtoolStatus {
-    /// False in every release build; the actions then refuse.
+    /// False in every release build; the action then refuses.
     pub available: bool,
     /// The tree a rebuild would build, when one can be found.
     pub source_root: Option<String>,
     /// Where the running bundle is, when it is a bundle at all.
     pub bundle: Option<String>,
-    /// Whether the running bundle already sits in an install location.
+    /// Whether the running app is the installed copy.
     pub installed: bool,
     /// The profile a rebuild would produce, `debug` or `release`.
     pub profile: String,
-    /// True while a rebuild or install is in flight.
+    /// True while a rebuild is in flight.
     pub busy: bool,
-    /// Why the actions cannot run, when they cannot.
+    /// Why the action cannot run, when it cannot.
     pub problem: Option<String>,
 }
 
@@ -44,23 +45,23 @@ pub struct DevtoolStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DevtoolProgress {
-    /// `installing`, `building`, `installed`, `rebuilt`, `failed`.
+    /// `building`, `installing`, `rebuilt`, `failed`.
     pub stage: String,
     pub message: String,
 }
 
-const REFUSED: &str = "This is a release build; it cannot install or rebuild itself.";
+const REFUSED: &str = "This is a release build; it cannot rebuild itself.";
 
-/// Set while a build or install runs: two cargo builds on one target
-/// directory block each other, and two installs can interleave a copy.
+/// Set while a rebuild runs: two cargo builds on one target directory block
+/// each other, and two swaps into `/Applications` can interleave.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn available() -> bool {
     cfg!(debug_assertions)
 }
 
-/// The tree the running app was built from. `install` records it so a copy in
-/// `/Applications` still knows where its source lives.
+/// The tree the running app was built from. Every rebuild records it, so the
+/// copy in `/Applications` still knows where its source lives.
 fn marker_path() -> Option<PathBuf> {
     forge_storage::forge_data_dir().map(|base| base.join("devtool-source-root"))
 }
@@ -215,65 +216,6 @@ fn run_streaming(app: &AppHandle, stage: &str, command: &mut std::process::Comma
     child.wait().map(|status| status.success()).unwrap_or(false)
 }
 
-/// Copy the running bundle into an install location and start it there. The
-/// tree it was built from is recorded first, so the installed copy can
-/// rebuild itself later.
-async fn install(app: AppHandle) -> Result<String, String> {
-    if !available() {
-        return Err(REFUSED.into());
-    }
-    let bundle = running_bundle().ok_or_else(|| {
-        "Run the app as a bundle first: npx @tauri-apps/cli@2 build --bundles app".to_string()
-    })?;
-    if BUSY.swap(true, Ordering::SeqCst) {
-        return Err("A build or install is already running".into());
-    }
-    let result = install_bundle(&app, &bundle);
-    BUSY.store(false, Ordering::SeqCst);
-    let target = result?;
-    launch(&app, &target);
-    Ok(target.display().to_string())
-}
-
-fn install_bundle(app: &AppHandle, bundle: &Path) -> Result<PathBuf, String> {
-    if let (Some(root), Some(path)) = (source_root(), marker_path()) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(path, root.display().to_string());
-    }
-    let directory = install_target();
-    let target = directory.join(
-        bundle
-            .file_name()
-            .map(|name| name.to_owned())
-            .unwrap_or_else(|| "Forge.app".into()),
-    );
-    report(
-        app,
-        "installing",
-        format!("Installing to {}", target.display()),
-    );
-    // Reinstalling from the installed copy: source and target are the same
-    // bundle, so there is nothing to copy.
-    if !same_path(bundle, &target) {
-        replace_bundle(app, "installing", bundle, &target)?;
-    }
-    report(
-        app,
-        "installed",
-        format!("Installed to {}", target.display()),
-    );
-    Ok(target)
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    }
-}
-
 /// A sibling of `target` with `suffix`, in the same folder so a rename is
 /// atomic and never crosses volumes.
 fn sibling(target: &Path, suffix: &str) -> PathBuf {
@@ -341,19 +283,26 @@ async fn rebuild(app: AppHandle) -> Result<String, String> {
     if !available() {
         return Err(REFUSED.into());
     }
-    let root = source_root().ok_or_else(|| {
-        "No source tree found. Run the app from a checkout, or install it from one".to_string()
-    })?;
+    let root = source_root()
+        .ok_or_else(|| "No source tree found. Run the app from a checkout first".to_string())?;
     if BUSY.swap(true, Ordering::SeqCst) {
-        return Err("A build or install is already running".into());
+        return Err("A rebuild is already running".into());
     }
     let result = build_and_relaunch(&app, &root);
     BUSY.store(false, Ordering::SeqCst);
     result
 }
 
+fn record_source_root(root: &Path) {
+    if let Some(path) = marker_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, root.display().to_string());
+    }
+}
+
 fn build_and_relaunch(app: &AppHandle, root: &Path) -> Result<String, String> {
-    let running = running_bundle();
     let profile = build_profile();
     report(
         app,
@@ -386,25 +335,26 @@ fn build_and_relaunch(app: &AppHandle, root: &Path) -> Result<String, String> {
         report(app, "failed", "The build produced no Forge.app.");
         return Err("build produced no bundle".into());
     }
-    // Replace the running copy in place when it is the installed one, so the
-    // next launch from Finder or the Dock runs the new build.
-    if let Some(running) = running.filter(|running| !same_path(running, &built)) {
-        report(app, "building", format!("Replacing {}", running.display()));
-        if let Err(error) = replace_bundle(app, "building", &built, &running) {
-            report(
-                app,
-                "failed",
-                format!("{error}; the running app was left alone."),
-            );
-            return Err(error);
-        }
-        report(app, "rebuilt", "Built. Relaunching.");
-        launch(app, &running);
-        return Ok(running.display().to_string());
+    // Record the tree before the swap, so the installed copy can rebuild
+    // itself even when this is its first install.
+    record_source_root(root);
+    let target = install_target().join("Forge.app");
+    report(
+        app,
+        "installing",
+        format!("Installing to {}", target.display()),
+    );
+    if let Err(error) = replace_bundle(app, "installing", &built, &target) {
+        report(
+            app,
+            "failed",
+            format!("{error}; the installed app was left alone."),
+        );
+        return Err(error);
     }
-    report(app, "rebuilt", "Built. Relaunching.");
-    launch(app, &built);
-    Ok(built.display().to_string())
+    report(app, "rebuilt", "Built and installed. Relaunching.");
+    launch(app, &target);
+    Ok(target.display().to_string())
 }
 
 /// Start a fresh copy with LaunchServices and end this process, so the window
@@ -420,8 +370,6 @@ fn status() -> DevtoolStatus {
     let installed = bundle.as_deref().is_some_and(is_installed);
     let problem = if !available() {
         Some(REFUSED.to_string())
-    } else if bundle.is_none() {
-        Some("Not running as a bundle, so there is nothing to install or replace.".to_string())
     } else if root.is_none() {
         Some("The source tree is unknown; run this from a checkout.".to_string())
     } else {
@@ -441,11 +389,6 @@ fn status() -> DevtoolStatus {
 #[tauri::command]
 pub async fn devtool_status() -> Result<DevtoolStatus, String> {
     Ok(status())
-}
-
-#[tauri::command]
-pub async fn devtool_install(app: AppHandle) -> Result<String, String> {
-    install(app).await
 }
 
 #[tauri::command]
@@ -528,15 +471,6 @@ mod tests {
         let staging = bundle_with(&dir, ".Forge.app.new", "new");
         swap_into_place(&staging, &dir.join(".Forge.app.old"), &target).unwrap();
         assert_eq!(marker(&target), "new");
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn reinstalling_from_the_installed_copy_is_recognised() {
-        let dir = scratch("same");
-        let target = bundle_with(&dir, "Forge.app", "only");
-        assert!(same_path(&target, &dir.join("./Forge.app")));
-        assert!(!same_path(&target, &dir.join("Other.app")));
         std::fs::remove_dir_all(dir).ok();
     }
 

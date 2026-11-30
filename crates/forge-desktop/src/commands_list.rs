@@ -116,6 +116,5 @@ pub const DESKTOP_COMMANDS: &[&str] = &[
     "stop_screen_control",
     "open_app",
     "devtool_status",
-    "devtool_install",
     "devtool_rebuild",
 ];

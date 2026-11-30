@@ -1310,14 +1310,17 @@
     devtoolLog = [...devtoolLog.slice(-200), progress.message];
   }
 
-  async function devtoolRun(name, label) {
+  async function rebuildAndInstall() {
     devtoolError = "";
-    devtoolLog = [label];
-    devtoolStage = name === "devtool_install" ? "installing" : "building";
+    devtoolLog = [`Rebuilding from ${devtool?.sourceRoot ?? "the source tree"}`];
+    devtoolStage = "building";
     try {
-      await invoke(name);
+      await invoke("devtool_rebuild");
     } catch (cause) {
+      // A refusal (busy, no source tree) never sends a progress event, so
+      // mark the run finished here or the dialog could not be closed.
       devtoolError = String(cause);
+      devtoolStage = "failed";
     }
   }
 
@@ -2182,15 +2185,9 @@
               <button
                 type="button"
                 role="menuitem"
-                title={devtool.problem ?? devtool.sourceRoot}
-                onclick={() => fromMore(() => devtoolRun("devtool_install", `Installing ${devtool.bundle ?? "this build"}`))}
-              >{devtool.installed ? "Reinstall in /Applications" : "Install as an app"}<span class="menu-note">copy this build to /Applications</span></button>
-              <button
-                type="button"
-                role="menuitem"
-                title={devtool.problem ?? `Rebuild ${devtool.profile} from ${devtool.sourceRoot}`}
-                onclick={() => fromMore(() => devtoolRun("devtool_rebuild", `Rebuilding from ${devtool.sourceRoot}`))}
-              >Rebuild and reload<span class="menu-note">{devtool.profile} · {devtool.sourceRoot ? devtool.sourceRoot.split("/").pop() : "no source"}</span></button>
+                title={devtool.problem ?? `Build ${devtool.profile} from ${devtool.sourceRoot}, install to /Applications and relaunch`}
+                onclick={() => fromMore(rebuildAndInstall)}
+              >Rebuild and install<span class="menu-note">{devtool.profile} · {devtool.sourceRoot ? devtool.sourceRoot.split("/").pop() : "no source"} → /Applications</span></button>
             {/if}
           </div>
         {/if}
@@ -2713,18 +2710,18 @@
 
   {#if devtoolOpen}
     <div class="modal">
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="devtool-title" tabindex="-1" use:modal={{ onClose: () => { if (!devtoolStage || ["failed", "installed", "rebuilt"].includes(devtoolStage)) { devtoolLog = []; devtoolError = ""; devtoolStage = ""; } } }}>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="devtool-title" tabindex="-1" use:modal={{ onClose: () => { if (!devtoolStage || ["failed", "rebuilt"].includes(devtoolStage)) { devtoolLog = []; devtoolError = ""; devtoolStage = ""; } } }}>
         <h2 id="devtool-title">
-          {devtoolError ? "Dev tools failed" : devtoolStage === "installed" ? "Installed" : devtoolStage === "rebuilt" ? "Rebuilt" : devtoolStage === "installing" ? "Installing…" : "Building…"}
+          {devtoolError ? "Dev tools failed" : devtoolStage === "rebuilt" ? "Installed" : devtoolStage === "installing" ? "Installing…" : "Building…"}
         </h2>
         {#if devtoolError}
           <p class="dialog-error" role="alert">{devtoolError}</p>
         {:else if devtoolStage === "rebuilt"}
-          <p>The new build replaces this app and relaunches it.</p>
+          <p>The new build is in /Applications and is relaunching.</p>
         {/if}
         <pre class="devtool-log mono" aria-live="polite">{devtoolLog.slice(-40).join("\n")}</pre>
         <div class="dialog-actions">
-          <button class="btn" type="button" disabled={!["failed", "installed", "rebuilt"].includes(devtoolStage)} onclick={() => { devtoolLog = []; devtoolError = ""; devtoolStage = ""; }}>
+          <button class="btn" type="button" disabled={!["failed", "rebuilt"].includes(devtoolStage)} onclick={() => { devtoolLog = []; devtoolError = ""; devtoolStage = ""; }}>
             Close
           </button>
         </div>

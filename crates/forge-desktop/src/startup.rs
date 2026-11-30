@@ -372,7 +372,6 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         bridge::stop_screen_control,
         bridge::open_app,
         crate::devtool::devtool_status,
-        crate::devtool::devtool_install,
         crate::devtool::devtool_rebuild
     ]
 }
