@@ -5,6 +5,7 @@
   import { failureAction } from "./failure.js";
   import { chord, isMac } from "./keys.js";
   import { PANELS, clampWidth, loadWidths, saveWidths } from "./panels.js";
+  import { favoriteModels, loadFavorites, toggleFavorite } from "./favorites.js";
   import { applyEvent, emptySnapshot, snapshotFrom, waitingNote } from "./session.js";
   import { browserStrip, paletteItems as computerPaletteItems, runningAppTask, screenStrip, tookBackScreen } from "./computer.js";
   import { listen } from "@tauri-apps/api/event";
@@ -330,9 +331,20 @@
     try { localStorage.setItem("forge.desktop.theme", themeChoice); } catch {}
   });
   let models = $state([]);
+  let favorites = $state(loadFavorites());
   let modelsLoading = $state(false);
   let modelsError = $state("");
   let paletteOpen = $state(false);
+  // The palette lists favorite models, which needs the runnable models; load
+  // them once when it first opens (a plain flag, so an empty list cannot
+  // re-trigger the load).
+  let paletteLoadedModels = false;
+  $effect(() => {
+    if (paletteOpen && !paletteLoadedModels && models.length === 0) {
+      paletteLoadedModels = true;
+      invoke("list_models").then((list) => (models = list)).catch(() => {});
+    }
+  });
   let sidebar = $state();
   let filesPane = $state();
   let fileAction = $state(null);
@@ -594,6 +606,13 @@
         detail: "⌘M",
         action: openModelPicker,
       },
+      ...favoriteModels(favorites, models).map((model) => ({
+        id: `model:${model.profile_id}:${model.id}`,
+        group: "Favorite models",
+        label: `Use ${model.name}`,
+        detail: model.id === info.model ? "current" : model.provider || model.profile_id,
+        action: () => applyModel(model.id, model.profile_id, model.effort_default || null),
+      })),
       {
         id: "action:refresh",
         group: "Actions",
@@ -2679,6 +2698,8 @@
   {#if pickerOpen}
     <ModelPicker
       {models}
+      {favorites}
+      onToggleFavorite={(model) => (favorites = toggleFavorite(favorites, model))}
       currentModel={info.model}
       autoOn={!!info.auto}
       onAuto={applyAuto}

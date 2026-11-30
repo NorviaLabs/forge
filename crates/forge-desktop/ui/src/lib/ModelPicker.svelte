@@ -1,10 +1,14 @@
 <script>
   import Icon from "./Icon.svelte";
   import { modal } from "../modal.js";
+  import { favoriteKey, favoriteModels } from "../favorites.js";
 
   let {
     models = [],
     currentModel = "",
+    // Favorite models, owned by the page so the palette can list them too.
+    favorites = [],
+    onToggleFavorite = () => {},
     loading = false,
     error = "",
     onClose,
@@ -44,8 +48,13 @@
       if (!map.has(provider)) map.set(provider, []);
       map.get(provider).push(model);
     }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const providers = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    // Favorites lead; each also stays in its provider's group.
+    const starred = favoriteModels(favorites, filtered);
+    return starred.length ? [["Favorites", starred], ...providers] : providers;
   });
+
+  const favoriteKeys = $derived(new Set(favorites.map(favoriteKey)));
 
   $effect(() => {
     if (!selectedId || !models.some((model) => model.id === selectedId)) {
@@ -112,24 +121,38 @@
       <div class="list">
         {#each groups as [provider, entries] (provider)}
           <div class="group">{provider}</div>
-          {#each entries as model (model.id)}
-            <button
-              type="button"
-              class="model"
-              class:selected={model.id === selectedId}
-              aria-pressed={model.id === selectedId}
-              onclick={() => pick(model)}
-            >
-              <span class="name">{model.name}</span>
-              {#if model.id !== model.name}<span class="id mono">{model.id}</span>{/if}
-              <span class="spacer"></span>
-              {#if model.effort.length > 1}
-                <span class="effort">{model.effort.join(" · ")}</span>
-              {/if}
-              {#if model.id === currentModel}
-                <span class="current">current</span>
-              {/if}
-            </button>
+          {#each entries as model (favoriteKey(model))}
+            {@const starred = favoriteKeys.has(favoriteKey(model))}
+            <div class="row">
+              <button
+                type="button"
+                class="model"
+                class:selected={model.id === selectedId}
+                aria-pressed={model.id === selectedId}
+                onclick={() => pick(model)}
+              >
+                <span class="name">{model.name}</span>
+                {#if model.id !== model.name}<span class="id mono">{model.id}</span>{/if}
+                <span class="spacer"></span>
+                {#if model.effort.length > 1}
+                  <span class="effort">{model.effort.join(" · ")}</span>
+                {/if}
+                {#if model.id === currentModel}
+                  <span class="current">current</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                class="icon-btn star"
+                class:on={starred}
+                aria-pressed={starred}
+                aria-label={starred ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`}
+                title={starred ? "Remove from favorites" : "Add to favorites"}
+                onclick={() => onToggleFavorite(model)}
+              >
+                <Icon name="star" size={13} />
+              </button>
+            </div>
           {/each}
         {/each}
       </div>
@@ -266,7 +289,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     height: var(--control-lg);
     padding: 0 8px;
     border: 1px solid transparent;
@@ -288,6 +312,32 @@
 
   .model:focus-visible {
     outline-offset: -2px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  /* Shown on hover or focus; always shown once starred. */
+  .star {
+    flex: none;
+    opacity: 0;
+  }
+
+  .row:hover .star,
+  .star:focus-visible,
+  .star.on {
+    opacity: 1;
+  }
+
+  .star.on {
+    color: var(--warning);
+  }
+
+  .star.on :global(svg) {
+    fill: currentColor;
   }
 
   .name {
