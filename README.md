@@ -129,6 +129,11 @@ bundled app instead of a separately built binary:
 cp -R target/release/bundle/macos/Forge.app /Applications/
 ```
 
+To change the app icon, replace `crates/forge-desktop/icons/icon.png` with a
+1024×1024 image, then regenerate the other sizes and `icon.icns` with
+`crates/forge-desktop/icons/render.sh` (needs ImageMagick and macOS `iconutil`).
+`icon.svg` is the source of the shipped design.
+
 ## Start Forge
 
 Run Forge from the repository you want the agent to work in:

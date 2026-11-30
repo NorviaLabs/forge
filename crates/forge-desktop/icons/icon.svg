@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Forge app icon. Palette and mark come from forge.norvialabs.com: near-black
+       green plate, the brand green, and the single ember-orange note.
+       The shipping PNGs and icon.icns are rasterised from this design (see
+       icons/render.sh); the SVG is the source of record. -->
+  <defs>
+    <!-- One light, top-left, falling away to near-black: a lit surface rather
+         than a flat swatch. -->
+    <radialGradient id="plate" cx="0.32" cy="0.28" r="0.95">
+      <stop offset="0" stop-color="#22301f"/>
+      <stop offset="1" stop-color="#070908"/>
+    </radialGradient>
+  </defs>
+
+  <!-- macOS icon grid: 1024 plate, ~228 corner radius, mark inside the 824 safe area. -->
+  <rect x="0" y="0" width="1024" height="1024" rx="228" fill="#070908"/>
+  <rect x="0" y="0" width="1024" height="1024" rx="228" fill="url(#plate)"/>
+
+  <!-- An F cut from two bars with the plate's corner radius, 64 units bold, so
+       the silhouette still reads at 16px. -->
+  <g fill="#a9f4a2">
+    <rect x="366" y="242" width="308" height="64" rx="32"/>
+    <rect x="366" y="442" width="302" height="64" rx="32"/>
+    <rect x="366" y="242" width="100" height="488" rx="26"/>
+  </g>
+
+  <!-- The ember, struck from the end of the short arm: the forge, in the one
+       warm colour the brand allows. -->
+  <circle cx="706" cy="474" r="34" fill="#d99461"/>
+</svg>
