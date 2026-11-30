@@ -120,6 +120,16 @@
     color: var(--secondary);
   }
 
+  /* The model footer a reply ends with: metadata, not prose. */
+  .markdown :global(.model-footer) {
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    letter-spacing: 0.01em;
+    text-align: right;
+    opacity: 0.75;
+  }
+
   .markdown :global(table) {
     display: block;
     max-width: 100%;

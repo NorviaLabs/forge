@@ -31,6 +31,13 @@ Key crates:
 - Add or update tests for behavior changes, and implement new test cases when changes are significant.
 - Update docs when commands, configuration, provider behavior, architecture, or safety behavior changes.
 - Never commit API keys, OAuth tokens, credentials, `.forge/` runtime data, or proprietary fixtures.
+- End every reply with a footer line in OpenCode's style: its own paragraph,
+  plain text, `⟨provider⟩/⟨model⟩ · ⟨effort⟩`, for example
+  `opencode_go/deepseek-v4.1-flash · low`. The renderer shows a matching line
+  as a small, muted, right-aligned footer. Take the values from
+  `.forge/local/control/sessions.db` (`sessions.model_id` and
+  `reasoning_effort` for this session); never guess them. When the row cannot
+  be read, say so instead.
 
 ## Validation
 
