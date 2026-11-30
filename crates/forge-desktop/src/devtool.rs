@@ -116,21 +116,15 @@ fn is_installed(bundle: &Path) -> bool {
     install_dirs().iter().any(|dir| bundle.starts_with(dir))
 }
 
-/// The profile a rebuild should produce.
+/// The profile a rebuild produces: always the running app's own.
 ///
-/// A bundle running from an install location is the app the operator uses,
-/// so it is rebuilt as a release. A bundle still inside `target/` is a
-/// developer's working copy: rebuild the profile it was built with, so the
-/// short rebuild stays short.
-fn build_profile(bundle: Option<&Path>) -> &'static str {
-    match bundle {
-        Some(bundle)
-            if !is_installed(bundle)
-                && bundle.components().any(|part| part.as_os_str() == "debug") =>
-        {
-            "debug"
-        }
-        _ => "release",
+/// The dev entries exist only in a debug build, so rebuilding as a release
+/// would hand back an app without them, unable to rebuild itself again.
+fn build_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
     }
 }
 
@@ -260,19 +254,10 @@ fn install_bundle(app: &AppHandle, bundle: &Path) -> Result<PathBuf, String> {
         "installing",
         format!("Installing to {}", target.display()),
     );
-    // Replacing first, then copying, leaves no half-written app when the
-    // copy fails. `ditto` preserves the signature that `cp -R` can drop.
-    if target.exists() {
-        let mut remove = child("rm");
-        remove.arg("-rf").arg(&target);
-        if !run_streaming(app, "installing", &mut remove) {
-            return Err(format!("could not replace {}", target.display()));
-        }
-    }
-    let mut copy = child("ditto");
-    copy.arg(bundle).arg(&target);
-    if !run_streaming(app, "installing", &mut copy) {
-        return Err(format!("could not copy the bundle to {}", target.display()));
+    // Reinstalling from the installed copy: source and target are the same
+    // bundle, so there is nothing to copy.
+    if !same_path(bundle, &target) {
+        replace_bundle(app, "installing", bundle, &target)?;
     }
     report(
         app,
@@ -280,6 +265,75 @@ fn install_bundle(app: &AppHandle, bundle: &Path) -> Result<PathBuf, String> {
         format!("Installed to {}", target.display()),
     );
     Ok(target)
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// A sibling of `target` with `suffix`, in the same folder so a rename is
+/// atomic and never crosses volumes.
+fn sibling(target: &Path, suffix: &str) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Forge.app".into());
+    target.with_file_name(format!(".{name}.{suffix}-{}", std::process::id()))
+}
+
+/// Put a copy of `source` at `target` without ever leaving `target` missing
+/// or half-written.
+///
+/// The copy goes to a staging sibling first; only a complete copy is renamed
+/// into place, and the old bundle is moved aside rather than deleted until
+/// the swap has succeeded. Any failure leaves the old bundle where it was.
+fn replace_bundle(
+    app: &AppHandle,
+    stage: &str,
+    source: &Path,
+    target: &Path,
+) -> Result<(), String> {
+    let staging = sibling(target, "new");
+    let previous = sibling(target, "old");
+    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_dir_all(&previous);
+    // `ditto` preserves the signature that `cp -R` can drop.
+    let mut copy = child("ditto");
+    copy.arg(source).arg(&staging);
+    if !run_streaming(app, stage, &mut copy) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("could not copy the bundle to {}", target.display()));
+    }
+    swap_into_place(&staging, &previous, target)
+}
+
+/// Rename `staging` to `target`, keeping any existing `target` at `previous`
+/// until the rename succeeds, and restoring it when it does not.
+fn swap_into_place(staging: &Path, previous: &Path, target: &Path) -> Result<(), String> {
+    let had_previous = target.exists();
+    if had_previous {
+        std::fs::rename(target, previous).map_err(|error| {
+            let _ = std::fs::remove_dir_all(staging);
+            format!("could not move {} aside: {error}", target.display())
+        })?;
+    }
+    if let Err(error) = std::fs::rename(staging, target) {
+        if had_previous {
+            let _ = std::fs::rename(previous, target);
+        }
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(format!(
+            "could not put the new bundle at {}: {error}",
+            target.display()
+        ));
+    }
+    if had_previous {
+        let _ = std::fs::remove_dir_all(previous);
+    }
+    Ok(())
 }
 
 /// Rebuild from the recorded source tree and relaunch the result.
@@ -300,7 +354,7 @@ async fn rebuild(app: AppHandle) -> Result<String, String> {
 
 fn build_and_relaunch(app: &AppHandle, root: &Path) -> Result<String, String> {
     let running = running_bundle();
-    let profile = build_profile(running.as_deref());
+    let profile = build_profile();
     report(
         app,
         "building",
@@ -334,23 +388,15 @@ fn build_and_relaunch(app: &AppHandle, root: &Path) -> Result<String, String> {
     }
     // Replace the running copy in place when it is the installed one, so the
     // next launch from Finder or the Dock runs the new build.
-    if let Some(running) = running.filter(|running| running != &built) {
+    if let Some(running) = running.filter(|running| !same_path(running, &built)) {
         report(app, "building", format!("Replacing {}", running.display()));
-        let mut remove = child("rm");
-        remove.arg("-rf").arg(&running);
-        if !run_streaming(app, "building", &mut remove) {
-            report(app, "failed", "Could not replace the running app.");
-            return Err("could not replace the running app".into());
-        }
-        let mut copy = child("ditto");
-        copy.arg(&built).arg(&running);
-        if !run_streaming(app, "building", &mut copy) {
+        if let Err(error) = replace_bundle(app, "building", &built, &running) {
             report(
                 app,
                 "failed",
-                "Could not copy the new build over the old app.",
+                format!("{error}; the running app was left alone."),
             );
-            return Err("could not copy the new build".into());
+            return Err(error);
         }
         report(app, "rebuilt", "Built. Relaunching.");
         launch(app, &running);
@@ -386,7 +432,7 @@ fn status() -> DevtoolStatus {
         source_root: root.map(|path| path.display().to_string()),
         bundle: bundle.as_ref().map(|path| path.display().to_string()),
         installed,
-        profile: build_profile(bundle.as_deref()).to_string(),
+        profile: build_profile().to_string(),
         busy: BUSY.load(Ordering::SeqCst),
         problem,
     }
@@ -426,32 +472,72 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_inside_target_keeps_its_own_profile() {
-        assert_eq!(
-            build_profile(Some(Path::new("/repo/target/debug/bundle/macos/Forge.app"))),
-            "debug"
-        );
-        assert_eq!(
-            build_profile(Some(Path::new(
-                "/repo/target/release/bundle/macos/Forge.app"
-            ))),
-            "release"
-        );
+    fn a_rebuild_keeps_the_running_profile_so_the_dev_entries_survive() {
+        // A debug app must rebuild as debug: a release build hides the menu
+        // that would rebuild it again.
+        assert_eq!(build_profile() == "debug", cfg!(debug_assertions));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("forge-devtool-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn bundle_with(dir: &Path, name: &str, marker: &str) -> PathBuf {
+        let bundle = dir.join(name);
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        std::fs::write(bundle.join("Contents/marker"), marker).unwrap();
+        bundle
+    }
+
+    fn marker(bundle: &Path) -> String {
+        std::fs::read_to_string(bundle.join("Contents/marker")).unwrap()
     }
 
     #[test]
-    fn an_installed_bundle_is_rebuilt_as_a_release() {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let installed = home.join("Applications/Forge.app");
-        assert_eq!(build_profile(Some(&installed)), "release");
-        // A debug-named path outside target/ is still an install location.
-        assert_eq!(
-            build_profile(Some(Path::new("/Applications/debug/Forge.app"))),
-            "release"
-        );
-        assert_eq!(build_profile(None), "release");
+    fn a_swap_replaces_the_old_bundle_and_leaves_nothing_behind() {
+        let dir = scratch("swap");
+        let target = bundle_with(&dir, "Forge.app", "old");
+        let staging = bundle_with(&dir, ".Forge.app.new", "new");
+        let previous = dir.join(".Forge.app.old");
+        swap_into_place(&staging, &previous, &target).unwrap();
+        assert_eq!(marker(&target), "new");
+        assert!(!staging.exists() && !previous.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_old_bundle() {
+        let dir = scratch("failed-swap");
+        let target = bundle_with(&dir, "Forge.app", "old");
+        // No staged copy: the rename into place fails.
+        let staging = dir.join(".Forge.app.new");
+        let previous = dir.join(".Forge.app.old");
+        assert!(swap_into_place(&staging, &previous, &target).is_err());
+        assert_eq!(marker(&target), "old");
+        assert!(!previous.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_first_install_needs_no_old_bundle() {
+        let dir = scratch("first");
+        let target = dir.join("Forge.app");
+        let staging = bundle_with(&dir, ".Forge.app.new", "new");
+        swap_into_place(&staging, &dir.join(".Forge.app.old"), &target).unwrap();
+        assert_eq!(marker(&target), "new");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn reinstalling_from_the_installed_copy_is_recognised() {
+        let dir = scratch("same");
+        let target = bundle_with(&dir, "Forge.app", "only");
+        assert!(same_path(&target, &dir.join("./Forge.app")));
+        assert!(!same_path(&target, &dir.join("Other.app")));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
