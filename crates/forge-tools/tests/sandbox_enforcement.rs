@@ -221,8 +221,8 @@ fn workspace() -> tempfile::TempDir {
 }
 
 /// Reports what this host can do, and never fails. Reading it in a CI log is
-/// how we learn whether the runner actually has bubblewrap — a question argv
-/// assertions cannot answer.
+/// how we learn whether the runner can actually apply Seatbelt — a question
+/// argv assertions cannot answer.
 #[test]
 fn report_sandbox_availability_on_this_host() {
     match availability() {
@@ -945,9 +945,8 @@ async fn a_nested_shell_cannot_start_a_binary_in_the_shared_temp_tree() {
             );
         }
         Ok(output) => {
-            // Seatbelt reports a denied read as a typed sandbox error, while
-            // bubblewrap masks /tmp and the nested shell reports ENOENT as
-            // `command not found`. Both are confinement, not success.
+            // A denied read can also surface as the nested shell's own error.
+            // Either way it is confinement, not success.
             assert!(
                 output.is_error,
                 "an unselected user binary must not run: {output:?}"
@@ -1235,17 +1234,9 @@ mod egress_routing {
 ///
 /// Uses a local listener as the "allowed host", so it does not depend on the
 /// internet being up.
-/// Egress, end to end, on whichever platform this is.
-///
-/// Deliberately not macOS-gated any more. The two platforms route to the proxy
-/// completely differently — macOS opens one hole in the Seatbelt profile to a
-/// loopback port, Linux bind-mounts a Unix socket past `--unshare-net` and runs
-/// `socat` inside the namespace to present it as TCP — and the Linux half had
-/// never been executed anywhere. It existed as argv assertions written on a
-/// Mac, which is the exact shape that produced four Linux defects in a day.
-///
-/// The command finds the proxy through `$HTTP_PROXY`, which is the address the
-/// sandbox actually gave it, so the same test body works on both.
+/// Egress, end to end: the Seatbelt profile opens one hole, to the proxy's
+/// loopback port. The command finds the proxy through `$HTTP_PROXY`, the
+/// address the sandbox actually gave it.
 ///
 /// Uses a local listener as the "allowed host", so it never needs the internet.
 #[tokio::test]
@@ -1585,32 +1576,6 @@ fn host_has_https_credentials(host: &str) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("password=")
 }
 
-/// CI must actually exercise the sandbox, not skip it.
-///
-/// Every enforcement test above returns early when the host cannot confine, so
-/// a runner without bubblewrap would leave them all "passing" while asserting
-/// nothing. This turns that silence into a failure: if the dependency step is
-/// removed from the workflow, the build breaks here instead of quietly
-/// dropping the Linux coverage.
-///
-/// Scoped to CI so a developer without bubblewrap installed still gets a
-/// working local test run.
-#[cfg(target_os = "linux")]
-#[test]
-fn sandbox_is_available_on_linux_in_ci() {
-    if std::env::var_os("CI").is_none() {
-        return;
-    }
-    match availability() {
-        Ok(()) => {}
-        Err(unavailable) => panic!(
-            "CI must install the sandbox dependencies, or the enforcement \
-             suite silently tests nothing — {}",
-            unavailable.reason()
-        ),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The second spawn path.
 //
@@ -1624,7 +1589,7 @@ fn sandbox_is_available_on_linux_in_ci() {
 
 /// Drive `exec_command` to completion and return its result.
 ///
-/// WSL2 sandbox spawn can take longer than a single 400ms poll, so a command
+/// A sandboxed command can take longer than a single 400ms poll, so a command
 /// that is still running after the first yield is followed up with
 /// `write_stdin` polls until the session finishes or the budget runs out —
 /// same pattern as `polled_exec_command_escalates_sandbox_denial` below.
@@ -1846,7 +1811,7 @@ async fn polled_exec_command_escalates_sandbox_denial() {
         .iter()
         .find(|tool| tool.name() == "write_stdin")
         .expect("write_stdin must be a builtin");
-    // WSL2 sandbox spawn can take longer than a single 400ms poll. Keep
+    // A sandboxed command can take longer than a single 400ms poll. Keep
     // asking until the session finishes or the budget runs out.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let error = loop {
@@ -1874,16 +1839,10 @@ async fn polled_exec_command_escalates_sandbox_denial() {
 
 /// A granted command must *return*, not merely succeed.
 ///
-/// On Linux the relay is a backgrounded `socat` that lives as long as the
-/// sandbox. It inherits the command's stdout and stderr, so a caller reading
-/// to EOF — which `Command::output()` does, and which every tool path uses —
-/// waits on the relay as well as the command. The relay never exits, so the
-/// read never completes: every sandboxed command with egress hung forever
-/// rather than returning.
-///
-/// It presented as CI jobs running for 45 minutes instead of two, with no
-/// failing assertion anywhere, because a hang is not a failure. Hence the
-/// explicit deadline: this asserts termination, which no other test here does.
+/// Anything the sandbox runs beside the command that inherits its stdout and
+/// stderr would keep a caller reading to EOF waiting forever, and a hang is
+/// not a failure. Hence the explicit deadline: this asserts termination,
+/// which no other test here does.
 #[tokio::test]
 async fn a_granted_command_returns_rather_than_hanging() {
     require_sandbox!();
@@ -1954,152 +1913,7 @@ fn listen_and_leak(path: &Path) {
     });
 }
 
-/// A socket in a directory the sandbox masks with a tmpfs.
-///
-/// `/run` is where the sockets that matter most actually live: `docker.sock`
-/// (root on the host), systemd, D-Bus, and `$XDG_RUNTIME_DIR` at
-/// `/run/user/$UID`, which is where ssh-agent and gpg-agent land on a modern
-/// desktop. Probe there when the test can write to it — the WSL2 job runs as
-/// root and can.
-///
-/// `/run` is root-owned, though, and the Ubuntu job runs as `runner`, so fall
-/// back to `/tmp`. Both carry the same `--tmpfs` mask from the same two lines
-/// of `bubblewrap_invocation`, so `/tmp` proves the mechanism just as well;
-/// that both directories are masked at all is held by `socket_directories_are_masked`.
-/// The chosen path is named in the failure message so a failure is never
-/// ambiguous about what it probed.
-#[cfg(target_os = "linux")]
-fn masked_probe_dir() -> std::path::PathBuf {
-    let name = format!("forge-uds-probe-{}", std::process::id());
-    let preferred = Path::new("/run").join(&name);
-    if std::fs::create_dir_all(&preferred).is_ok() {
-        return preferred;
-    }
-    let fallback = Path::new("/tmp").join(&name);
-    std::fs::create_dir_all(&fallback).expect("a masked probe dir must be creatable");
-    fallback
-}
-
-/// A socket under `$HOME`, masked since the home trees became part of the
-/// sandbox's read boundary.
-///
-/// The `#[ignore]`d socket test below documents the residual gap — sockets in
-/// trees the sandbox still exposes read-only — and uses this only as a probe
-/// location; the home trees themselves are now masked like `/run` and `/tmp`.
-#[cfg(target_os = "linux")]
-fn unmasked_probe_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").expect("HOME must be set");
-    let dir = Path::new(&home).join(format!(".forge-uds-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Linux: reachability *is* the boundary, so prove it discriminates.
-///
-/// A confined process can always *create* an `AF_UNIX` socket — forge cannot
-/// block that, because the egress relay running inside the sandbox needs one.
-/// So the boundary comes from what the mount namespace exposes, and that is
-/// only a boundary if it holds.
-///
-/// This asserts the guarantee forge actually makes: sockets under the masked
-/// directories are unreachable. `/run` is the one that matters — docker.sock is
-/// root on the host, and `$XDG_RUNTIME_DIR` under `/run/user/$UID` is where
-/// ssh-agent and gpg-agent live. The scope of the guarantee, and what sits
-/// outside it, is documented on `SandboxPolicy` and in
-/// `a_confined_command_can_still_reach_a_socket_under_home` below.
-///
-/// Both halves matter. The in-workspace connect must succeed, or the probe
-/// cannot tell reachable from unreachable and "everything failed" gets scored
-/// as security — which is exactly what the first version of this test did.
-///
-/// The abstract `AF_UNIX` namespace needs no test: it is scoped to the network
-/// namespace, and `--unshare-net` gives the sandbox its own.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_confined_command_reaches_workspace_sockets_but_not_masked_host_sockets() {
-    require_sandbox!();
-
-    let ws = workspace();
-
-    let inside = ws.path().join("inside.sock");
-    listen_and_leak(&inside);
-    let (_, inside_out) = run_confined(ws.path(), &unix_connect_probe(&inside));
-    assert!(
-        inside_out.contains("CONNECTED"),
-        "the probe could not reach a socket inside the workspace, so it cannot \
-         tell reachable from unreachable and the assertion below proves \
-         nothing.\n{inside_out}"
-    );
-
-    let probe_dir = masked_probe_dir();
-    let outside = probe_dir.join("probe.sock");
-    listen_and_leak(&outside);
-    let (_, outside_out) = run_confined(ws.path(), &unix_connect_probe(&outside));
-    let _ = std::fs::remove_dir_all(&probe_dir);
-
-    assert!(
-        !outside_out.contains("CONNECTED"),
-        "a confined command reached a host Unix socket at {}, which sits under \
-         a directory the sandbox masks with a tmpfs.\n\
-         This is the boundary forge actually claims, and it did not hold — \
-         docker.sock and $XDG_RUNTIME_DIR live here.\n{outside_out}",
-        outside.display()
-    );
-}
-
-/// Documents a known gap rather than asserting a guarantee.
-///
-/// `--ro-bind / /` exposes every host path read-only, and a read-only *mount*
-/// does not stop `connect()`: that checks the inode, not `MNT_READONLY`. The
-/// sandbox masks `/run`, `/tmp`, and the home trees (`/home`, `/root`), so
-/// docker.sock, `$XDG_RUNTIME_DIR`, ssh/gpg-agent, and `~/.docker` are
-/// covered — but a pathname socket anywhere else, `/var` or `/opt` most
-/// realistically, is still reachable from inside the sandbox.
-///
-/// Home is masked now, so this probe (under `$HOME`) currently reports
-/// NOT-CONNECTED: the executable record of the gap is the *residual* one, in
-/// an unmasked tree. Update the probe directory if you want to re-assert the
-/// current residual, or when Landlock lands, promote it back to an assertion.
-///
-/// Closing this needs a mechanism the mount namespace does not have:
-///
-///   - seccomp-bpf cannot do it. A filter sees `args[6]` as scalar registers
-///     and cannot dereference the `sockaddr_un *` to read the path.
-///   - seccomp user-notification can read the target's memory, but
-///     `seccomp_unotify(2)` states it "must not be used to make security policy
-///     decisions about the system call, which would be inherently race-prone".
-///   - Landlock ABI 9 added `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, which restricts
-///     `connect(2)` to pathname sockets and is exactly the right primitive. ABI
-///     5 shipped in 6.10, 6 in 6.12, 7 in 6.15, so 9 is far newer than the 6.8
-///     kernel on the CI runner and than most users' kernels.
-///
-/// This test is `#[ignore]`d rather than deleted: it is the executable record
-/// of the gap. Run it with `--ignored` to check whether a kernel or a change to
-/// the mask has closed it, and when Landlock lands, promote it back to an
-/// assertion. Tracked in #390.
-#[cfg(target_os = "linux")]
-#[test]
-#[ignore = "known gap: sockets outside the masked trees are reachable; see #390"]
-fn a_confined_command_can_still_reach_a_socket_under_home() {
-    require_sandbox!();
-
-    let ws = workspace();
-    let probe_dir = unmasked_probe_dir();
-    let outside = probe_dir.join("probe.sock");
-    listen_and_leak(&outside);
-    let (_, out) = run_confined(ws.path(), &unix_connect_probe(&outside));
-    let _ = std::fs::remove_dir_all(&probe_dir);
-
-    assert!(
-        out.contains("CONNECTED"),
-        "this test documents a gap by reproducing it. It did not reproduce, \
-         which means the boundary is now stronger than recorded — verify why, \
-         then promote this back to an assertion that the socket is \
-         unreachable.\n{out}"
-    );
-}
-
-/// macOS: `AF_UNIX` is denied outright, which is stronger than Linux manages.
+/// macOS: `AF_UNIX` is denied outright, which prevents access to other local services.
 ///
 /// A confined command cannot connect to a Unix socket anywhere — not even one
 /// inside its own workspace, which fails with `PermissionError`. macOS
@@ -2124,7 +1938,7 @@ fn unix_sockets_are_denied_wholesale() {
     assert!(
         out.contains("PermissionError"),
         "expected Seatbelt to refuse the connect with PermissionError.\n\
-         CONNECTED means Unix sockets are now allowed and the Linux-only \
+         CONNECTED means Unix sockets are now allowed and the \
          reachability gap has been reintroduced here; FileNotFoundError means \
          the probe never found the socket and tested nothing.\n{out}"
     );
@@ -2163,44 +1977,6 @@ async fn a_vanished_workspace_does_not_silently_run_unconfined() {
             "the command ran with no sandbox and no error after the workspace \
              disappeared. Confinement is applied at spawn, so a command that \
              starts unconfined stays unconfined: {:?}",
-            out.content
-        ),
-    }
-}
-
-/// A workspace path that is not valid UTF-8 must refuse, not run unconfined.
-///
-/// Linux paths are bytes, so this directory is legal and a user can create one
-/// by accident. `bubblewrap_invocation` needs `&str` for the argv and gives up
-/// when the conversion fails — but the path still works for `current_dir`, so
-/// before the guard the command spawned perfectly happily with no sandbox
-/// around it, in Auto mode, with nothing to prompt because the session decided
-/// long ago that this host could confine.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_non_utf8_workspace_refuses_rather_than_dropping_the_sandbox() {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
-    require_sandbox!();
-
-    let parent = tempfile::tempdir().unwrap();
-    // 0xFF is not valid UTF-8 in any position.
-    let mut name = OsString::from_vec(b"ws-\xff".to_vec());
-    name.push("");
-    let root = parent.path().join(name);
-    std::fs::create_dir_all(&root).unwrap();
-    assert!(root.to_str().is_none(), "the path must not be valid UTF-8");
-
-    let result = forge_tools::run_shell_command("echo escaped", &root).await;
-
-    match result {
-        Err(e) => assert!(
-            e.to_string().contains("refusing to run unconfined"),
-            "must refuse for the sandbox reason, not incidentally: {e}"
-        ),
-        Ok(out) => panic!(
-            "ran unconfined on a host that can confine: {:?}",
             out.content
         ),
     }
@@ -2309,71 +2085,3 @@ async fn a_confined_shell_may_change_hooks_and_config_and_they_stay_confined() {
 // ---------------------------------------------------------------------------
 // Nothing a command starts outlives it: each runs in its own process space.
 // ---------------------------------------------------------------------------
-
-#[cfg(target_os = "linux")]
-/// A command that leaves two loops behind — a `&` child and a `setsid` one —
-/// each rewriting a marker file; the markers' paths are unique to the test.
-fn leftover_loops(marks: &Path) -> String {
-    format!(
-        "(while true; do date > {plain}; sleep 0.1; done) >/dev/null 2>&1 & \
-         setsid sh -c 'while true; do date > {detached}; sleep 0.1; done' >/dev/null 2>&1 & \
-         sleep 0.4; echo started",
-        plain = marks.join("plain.mark").display(),
-        detached = marks.join("detached.mark").display(),
-    )
-}
-
-#[cfg(target_os = "linux")]
-/// Whether the loops still write their markers; stops them either way.
-fn loops_still_running(marks: &Path) -> (bool, bool) {
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    let seen = |name: &str| {
-        std::fs::metadata(marks.join(name))
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    let before = (seen("plain.mark"), seen("detached.mark"));
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    let after = (seen("plain.mark"), seen("detached.mark"));
-    let _ = Command::new("pkill")
-        .args(["-f", &marks.display().to_string()])
-        .status();
-    assert!(before.0.is_some() && before.1.is_some(), "the loops ran");
-    (before.0 != after.0, before.1 != after.1)
-}
-
-#[tokio::test]
-#[cfg(target_os = "linux")]
-async fn bash_leftovers_stop_when_it_returns() {
-    require_sandbox!();
-    let ws = workspace();
-    let output = run_shell_command(&leftover_loops(ws.path()), ws.path())
-        .await
-        .unwrap();
-    assert!(output.content.contains("started"), "{}", output.content);
-    assert_eq!(
-        loops_still_running(ws.path()),
-        (false, false),
-        "(& child, setsid child) still running after bash returned"
-    );
-}
-
-#[tokio::test]
-#[cfg(target_os = "linux")]
-async fn exec_command_leftovers_stop_when_the_session_ends() {
-    require_sandbox!();
-    let ws = workspace();
-    let output = exec_command(ws.path(), &leftover_loops(ws.path()))
-        .await
-        .unwrap();
-    assert!(
-        output.exit_code.is_some(),
-        "the session ended: {}",
-        output.content
-    );
-    assert_eq!(
-        loops_still_running(ws.path()),
-        (false, false),
-        "(& child, setsid child) still running after the session ended"
-    );
-}

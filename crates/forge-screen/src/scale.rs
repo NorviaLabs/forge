@@ -105,7 +105,7 @@ pub fn downscale(frame: &Frame, scaling: &Scaling) -> Frame {
 
 /// Where a captured image keeps its colours: bytes per pixel, bytes per
 /// row, and the byte offset of red, green and blue within a pixel. The
-/// usual X11 formats (8 bits per channel in 24 or 32 bits) fit it.
+/// usual capture formats (8 bits per channel in 24 or 32 bits) fit it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawLayout {
     pub bytes_per_pixel: usize,

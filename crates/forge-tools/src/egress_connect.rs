@@ -6,7 +6,7 @@
 //! running.
 //!
 //! A hidden helper that carries one TCP stream through the egress gateway, so
-//! SSH can leave through it without `nc` or `socat` on the machine. Git uses
+//! SSH can leave through it without a separate relay utility on the machine. Git uses
 //! it as
 //!
 //! ```text

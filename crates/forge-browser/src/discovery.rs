@@ -2,8 +2,7 @@
 //!
 //! Forge does not ship or download a browser. It uses one the user already
 //! has: the program named in `[browser] executable`, or the first known
-//! Chromium-family program: one on `PATH` on Linux, one in `/Applications` on
-//! macOS.
+//! Chromium-family app in `/Applications`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -17,42 +16,6 @@ pub struct BrowserCandidate {
     pub name: &'static str,
     pub program: &'static str,
 }
-
-/// Linux candidates, in order of preference.
-pub const LINUX_CANDIDATES: &[BrowserCandidate] = &[
-    BrowserCandidate {
-        name: "Google Chrome",
-        program: "google-chrome",
-    },
-    BrowserCandidate {
-        name: "Google Chrome",
-        program: "google-chrome-stable",
-    },
-    BrowserCandidate {
-        name: "Chromium",
-        program: "chromium",
-    },
-    BrowserCandidate {
-        name: "Chromium",
-        program: "chromium-browser",
-    },
-    BrowserCandidate {
-        name: "Brave",
-        program: "brave-browser",
-    },
-    BrowserCandidate {
-        name: "Microsoft Edge",
-        program: "microsoft-edge",
-    },
-    BrowserCandidate {
-        name: "Microsoft Edge",
-        program: "microsoft-edge-stable",
-    },
-    BrowserCandidate {
-        name: "Vivaldi",
-        program: "vivaldi",
-    },
-];
 
 /// macOS candidates, in order of preference: each app bundle's executable.
 // shortcut: `/Applications` only, add `~/Applications` when users ask.
@@ -81,9 +44,7 @@ pub const MACOS_CANDIDATES: &[BrowserCandidate] = &[
 
 /// The candidates for the running operating system.
 pub fn candidates() -> &'static [BrowserCandidate] {
-    if cfg!(target_os = "linux") {
-        LINUX_CANDIDATES
-    } else if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         MACOS_CANDIDATES
     } else {
         &[]
@@ -185,7 +146,7 @@ pub fn discover_all(path_var: Option<&OsStr>) -> Vec<FoundBrowser> {
         let Some(path) = candidate_path(candidate, path_var) else {
             continue;
         };
-        // `chromium-browser` is often a link to `chromium`: list it once.
+        // Two candidates may resolve to one program: list it once.
         let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if seen.contains(&real) {
             continue;
@@ -217,12 +178,9 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
     use std::os::unix::fs::PermissionsExt;
-    #[cfg(target_os = "linux")]
     use tempfile::tempdir;
 
-    #[cfg(target_os = "linux")]
     fn fake_program(dir: &Path, name: &str, executable: bool) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\n").unwrap();
@@ -232,46 +190,9 @@ mod tests {
     }
 
     #[test]
-    fn linux_prefers_chrome_then_chromium_then_the_rest() {
-        let programs: Vec<&str> = LINUX_CANDIDATES.iter().map(|c| c.program).collect();
-        assert_eq!(programs[0], "google-chrome");
-        assert!(programs.contains(&"brave-browser"));
-        assert!(programs.contains(&"microsoft-edge"));
-        assert!(programs.contains(&"vivaldi"));
-        if cfg!(target_os = "linux") {
-            assert_eq!(candidates(), LINUX_CANDIDATES);
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn the_first_candidate_on_path_wins() {
-        let a = tempdir().unwrap();
-        let b = tempdir().unwrap();
-        fake_program(a.path(), "brave-browser", true);
-        let chromium = fake_program(b.path(), "chromium", true);
-        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
-
-        let found = discover(None, Some(&path)).unwrap();
-        assert_eq!(found.path, chromium, "chromium ranks above brave");
-        assert_eq!(found.name, "Chromium");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn a_file_that_is_not_executable_is_skipped() {
-        let dir = tempdir().unwrap();
-        fake_program(dir.path(), "google-chrome", false);
-        let brave = fake_program(dir.path(), "brave-browser", true);
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(discover(None, Some(&path)).unwrap().path, brave);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
     fn the_configured_program_wins_as_a_path_or_a_name() {
         let dir = tempdir().unwrap();
-        fake_program(dir.path(), "google-chrome", true);
+        fake_program(dir.path(), "Google Chrome", true);
         let custom = fake_program(dir.path(), "my-browser", true);
         let path = std::env::join_paths([dir.path()]).unwrap();
 
@@ -282,40 +203,28 @@ mod tests {
         let by_name = discover(Some("my-browser"), Some(&path)).unwrap();
         assert_eq!(by_name.path, custom);
 
-        let known = discover(Some("google-chrome"), Some(&path)).unwrap();
-        assert_eq!(known.name, "Google Chrome");
+        if cfg!(target_os = "macos") {
+            let known = discover(Some("Google Chrome"), Some(&path)).unwrap();
+            assert_eq!(known.name, "Google Chrome");
+        }
     }
 
-    /// A configured browser that is missing is an error, not a silent
-    /// fallback to some other browser.
+    /// A configured browser that is missing, or not executable, is an error,
+    /// not a silent fallback to some other browser.
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_missing_configured_program_is_an_error() {
         let dir = tempdir().unwrap();
-        fake_program(dir.path(), "google-chrome", true);
+        let plain = fake_program(dir.path(), "not-a-program", false);
         let path = std::env::join_paths([dir.path()]).unwrap();
         assert_eq!(
             discover(Some("/nowhere/chrome"), Some(&path)),
             Err(DiscoveryError::ConfiguredMissing("/nowhere/chrome".into()))
         );
-        assert!(
-            discover(Some("  "), Some(&path)).is_ok(),
-            "blank means unset"
+        let plain = plain.to_str().unwrap();
+        assert_eq!(
+            discover(Some(plain), Some(&path)),
+            Err(DiscoveryError::ConfiguredMissing(plain.into()))
         );
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn nothing_found_names_what_to_install() {
-        let dir = tempdir().unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        let error = discover(None, Some(&path)).unwrap_err();
-        let text = error.to_string();
-        assert!(
-            text.contains("Google Chrome") && text.contains("Brave"),
-            "{text}"
-        );
-        assert!(discover(None, None).is_err());
     }
 
     #[test]
@@ -343,28 +252,5 @@ mod tests {
         } else {
             assert!(matches!(found, Err(DiscoveryError::ConfiguredMissing(_))));
         }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn every_distinct_browser_is_listed_for_settings() {
-        let dir = tempdir().unwrap();
-        fake_program(dir.path(), "chromium", true);
-        fake_program(dir.path(), "brave-browser", true);
-        std::os::unix::fs::symlink(
-            dir.path().join("chromium"),
-            dir.path().join("chromium-browser"),
-        )
-        .unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        let names: Vec<String> = discover_all(Some(&path))
-            .into_iter()
-            .map(|b| b.name)
-            .collect();
-        assert_eq!(
-            names,
-            ["Chromium", "Brave"],
-            "a symlink to the same program is listed once"
-        );
     }
 }

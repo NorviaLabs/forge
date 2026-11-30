@@ -1,13 +1,11 @@
-//! A fixture web app on a Unix socket behind the real ingress relay (Linux),
-//! or on its own loopback port (macOS), the way a sandboxed app is reached.
+//! A fixture web app on its own loopback port, the way a sandboxed app is
+//! reached.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
-use forge_tools::ingress::IngressRelay;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 fn page(status: &str, body: &str) -> (String, String, String) {
@@ -102,10 +100,6 @@ fn route(path: &str, other: u16) -> (String, String, String) {
 
 pub struct App {
     pub origin: SocketAddr,
-    #[cfg(target_os = "linux")]
-    _relay: IngressRelay,
-    #[cfg(target_os = "linux")]
-    _dir: tempfile::TempDir,
     /// Requests something else on the host received from the page.
     pub other_hits: Arc<AtomicUsize>,
     pub other_port: u16,
@@ -167,20 +161,6 @@ where
 
 pub async fn app() -> App {
     let (other_port, other_hits) = other_service().await;
-    #[cfg(target_os = "linux")]
-    let (origin, relay, dir) = {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("app.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve_stream(stream, other_port));
-            }
-        });
-        let relay = IngressRelay::start(socket).await.unwrap();
-        (relay.addr(), relay, dir)
-    };
-    #[cfg(not(target_os = "linux"))]
     let origin = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = listener.local_addr().unwrap();
@@ -193,10 +173,6 @@ pub async fn app() -> App {
     };
     App {
         origin,
-        #[cfg(target_os = "linux")]
-        _relay: relay,
-        #[cfg(target_os = "linux")]
-        _dir: dir,
         other_hits,
         other_port,
     }

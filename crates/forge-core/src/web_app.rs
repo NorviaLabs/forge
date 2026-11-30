@@ -2,12 +2,10 @@
 //! background task in the sandbox, offered to the host through the ingress
 //! relay, and records it in the tool context's app slot for `web_check`.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use forge_tools::ingress::IngressRelay;
 use forge_tools::web_app::{
     port_hint, AppExit, AppLog, AppRunRequest, AppRunner, AppStartArgs, RunningApp,
     SandboxedAppRunner,
@@ -50,23 +48,6 @@ impl std::fmt::Debug for SessionWebApp {
             .field("ready_timeout", &self.ready_timeout)
             .field("generation", &self.generation)
             .finish_non_exhaustive()
-    }
-}
-
-/// Where the relay inside the sandbox puts the app's socket: a private
-/// directory, removed when this is dropped — when the app ends, and also
-/// when its task is dropped without ending it (Forge quitting).
-struct IngressDir(PathBuf);
-
-impl IngressDir {
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for IngressDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -196,27 +177,6 @@ impl AgentSession {
             .collect()
     }
 
-    /// A fresh private directory for the relay's socket. Never under the
-    /// session's temp directory: that is writable from every sandbox, so a
-    /// sandboxed command could swap a parent for a link and steer where
-    /// Forge creates, binds and removes this directory. Here nothing the
-    /// sandbox sees contains it; only the directory itself is bound in.
-    fn ingress_dir(&self, generation: u64) -> std::io::Result<IngressDir> {
-        let dir = std::env::temp_dir().join(format!(
-            "forge-app-{}-{generation}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        // `create`, not `create_all`: fails on anything already there.
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&dir)?;
-        Ok(IngressDir(dir))
-    }
-
     async fn start_app(
         &mut self,
         args: AppStartArgs,
@@ -230,58 +190,16 @@ impl AgentSession {
         }
         self.web_app.generation += 1;
         let generation = self.web_app.generation;
-        let dir = match self.ingress_dir(generation) {
-            Ok(dir) => dir,
-            Err(error) => {
-                return Ok(ToolOutput::failed_exit(
-                    format!("failed · could not prepare the app's socket: {error}"),
-                    None,
-                ))
-            }
-        };
-        let socket = dir.path().join(forge_tools::sandbox::INGRESS_SOCKET_NAME);
-        // Linux: the app is in a network namespace, so a relay offers it on a
-        // random host port. macOS: no namespace, the app listens on its own
-        // loopback port (the sandbox allows that one), and the host connects
-        // to it directly.
-        let relay: Option<IngressRelay> = {
-            #[cfg(target_os = "linux")]
-            {
-                match IngressRelay::start(socket).await {
-                    Ok(relay) => Some(relay),
-                    Err(error) => {
-                        drop(dir);
-                        return Ok(ToolOutput::failed_exit(
-                            format!(
-                                "failed · could not open a port for the app on this machine: \
-                                 {error}"
-                            ),
-                            None,
-                        ));
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = socket;
-                None
-            }
-        };
-        let origin = match relay.as_ref() {
-            Some(relay) => relay.addr(),
-            None => {
-                // The app will bind this exact port: if something else holds
-                // it, the readiness probe would answer for the wrong program.
-                if let Err(error) = std::net::TcpListener::bind(("127.0.0.1", port)) {
-                    drop(dir);
-                    return Ok(ToolOutput::failed_exit(
-                        format!("failed · port {port} is already in use on this machine: {error}"),
-                        None,
-                    ));
-                }
-                std::net::SocketAddr::from(([127, 0, 0, 1], port))
-            }
-        };
+        // The app listens on its own loopback port (the sandbox allows that
+        // one) and the host connects to it directly. If something else holds
+        // the port, the readiness probe would answer for the wrong program.
+        if let Err(error) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return Ok(ToolOutput::failed_exit(
+                format!("failed · port {port} is already in use on this machine: {error}"),
+                None,
+            ));
+        }
+        let origin = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let label = format!("App · {}", crate::truncate(&command, 60));
         let cancel = CancellationToken::new();
         let id = self.tasks.background.spawn_slot(
@@ -336,7 +254,6 @@ impl AgentSession {
                 .session_tmp
                 .as_ref()
                 .map(|tmp| tmp.path().to_path_buf()),
-            ingress_dir: dir.path().to_path_buf(),
             credential_env_names: self.tool_ctx.credential_env_names.clone(),
             call_id: Some(call_id.to_string()),
             log: log.clone(),
@@ -381,9 +298,7 @@ impl AgentSession {
                 };
                 // The app and its port are gone before anyone hears so.
                 drop(run);
-                drop(relay);
                 slot.clear(generation);
-                drop(dir);
                 let _ = tx.send(BackgroundTaskOutcome::App(status));
             });
         }

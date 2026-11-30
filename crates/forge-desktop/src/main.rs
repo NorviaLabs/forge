@@ -7,8 +7,6 @@
 //! `forge_session::ProjectService`, which opens projects with the UI-free
 //! `forge_session::LaunchPlan`.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod agents;
 mod bridge;
 mod commands_list;

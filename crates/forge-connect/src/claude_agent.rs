@@ -48,11 +48,7 @@ pub fn executable() -> Option<PathBuf> {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
     }
-    let name = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
-    };
+    let name = "claude";
     std::env::var_os("PATH")
         .and_then(|path| find_on_path(name, &path))
         .or_else(|| {

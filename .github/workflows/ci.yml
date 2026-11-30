@@ -15,55 +15,26 @@ jobs:
     # GitHub-hosted, not Blacksmith: Blacksmith's transparent cache makes
     # network calls whenever git runs, and inside Forge those reach the egress
     # gateway (via HTTP_PROXY) in tests that assert which hosts git contacts.
-    # Release's `verify` job runs the same suite and stays here too.
-    runs-on: ubuntu-24.04
+    # Release's `verify` job runs the same suite on macOS.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46511b1c83438f0dd37c02d843619ece5a4abb5b # 1.97.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      # The sandbox that confines agent-spawned commands needs these on Linux:
-      # bubblewrap enforces the filesystem and network boundary, socat relays
-      # the egress proxy into the sandbox's network namespace.
-      #
-      # Without them the enforcement tests skip rather than fail, so CI would
-      # stay green while testing nothing — which is the failure mode worth
-      # spending an apt-get on. `sandbox_is_available_on_linux_in_ci` asserts
-      # they are present, so removing this step breaks the build loudly.
-      # GitHub-hosted Ubuntu 24.04 restricts unprivileged user namespaces via
-      # AppArmor, which stops bubblewrap from creating the sandbox's network
-      # namespace ("bwrap: loopback: Failed RTM_NEWADDR"). Lift it on the
-      # runner so the real sandbox is exercised.
-      #
-      # OpenSSH: the SSH execution target's tests run a real `sshd` (as this
-      # user, on a loopback port). Without it they skip;
-      # `openssh_is_available_in_ci` asserts it is here.
-      - name: Install sandbox dependencies
+      - name: Install UI dependencies
+        working-directory: crates/forge-desktop/ui
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap socat openssh-client openssh-server
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # forge-desktop is a workspace member, so every workspace build compiles
-      # Tauri: Linux needs the WebKitGTK/GTK development packages, and its
-      # build script builds the web UI with pnpm (Corepack, at the version
-      # package.json pins).
-      - name: Install desktop build dependencies
-        run: |
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
           corepack enable
-          cd crates/forge-desktop/ui && pnpm install --frozen-lockfile
-      # The installer is what puts bubblewrap and socat on a user's machine, so
-      # a regression there costs every new Linux user the sandbox silently.
+          pnpm install --frozen-lockfile
       - name: Test the installer
         run: sh install/test-installer.sh
-      # Browser and desktop control are tested against a real browser and a
-      # real X server (a private Xvfb per test). Without them those tests
-      # skip; FORGE_REQUIRE_COMPUTER_TESTS below turns a skip into a failure.
-      # The runner image ships Google Chrome.
-      - name: Install computer-use test dependencies
+      - name: Verify macOS test prerequisites
         run: |
-          sudo apt-get install -y xvfb
-          echo "FORGE_TEST_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+          /usr/bin/sandbox-exec -p '(version 1) (allow default)' /usr/bin/true
+          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          echo 'FORGE_TEST_CHROMIUM=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' >> "$GITHUB_ENV"
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Lint
@@ -82,33 +53,16 @@ jobs:
       - name: Test the web UI helpers
         run: cd crates/forge-desktop/ui && node --test src/*.test.js
 
-  # The Tauri desktop app (crates/forge-desktop). The `test` job already
-  # lints and tests it on Linux; this job adds macOS, the self-test feature,
-  # and release-build checks. The self-test launches the real app in its
-  # webview (under Xvfb on Linux), runs one turn on the offline mock, and
-  # exits 0/1.
+  # Exercise the real webview and verify release builds omit the test harness.
   desktop:
-    name: Desktop app (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    name: Desktop app (macos-15)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46511b1c83438f0dd37c02d843619ece5a4abb5b # 1.97.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      # WebKitGTK pulls in bubblewrap, but unlike the `test` job this one
-      # deliberately leaves Ubuntu's AppArmor user-namespace restriction in
-      # place: that is what a stock Ubuntu 24.04 desktop looks like, and
-      # Forge must detect it (sandbox `CannotApply`) rather than break git.
-      - name: Install WebKitGTK and Xvfb
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev xvfb lsof
       # pnpm comes from Corepack at the exact version package.json pins. The
       # crate's build script builds the UI itself.
       - name: Install UI dependencies
@@ -124,13 +78,7 @@ jobs:
         run: |
           cargo test -p forge-desktop --locked
           cargo test -p forge-desktop --locked --features self-test
-      - name: Self-test (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cargo build -p forge-desktop --locked --features self-test
-          xvfb-run -a ./target/debug/forge-desktop --self-test
       - name: Self-test (macOS)
-        if: runner.os == 'macOS'
         run: |
           cargo build -p forge-desktop --locked --features self-test
           ./target/debug/forge-desktop --self-test

@@ -63,10 +63,10 @@ test("the settings section disables what cannot apply and says why", () => {
   assert.equal(off.browserSubrowsDisabled, true);
   assert.equal(off.showWindow, false);
 
-  const none = settingsModel({ ...view, browsers: [], browser_problem: "No Chrome, Chromium, Brave, Edge or Vivaldi found.", desktop_unsupported: "Needs an X11 session. This is a Wayland session." });
+  const none = settingsModel({ ...view, browsers: [], browser_problem: "No Chrome, Chromium, Brave, Edge or Vivaldi found.", desktop_unsupported: "Desktop control is not available on this machine." });
   assert.equal(none.browserProblem, "No Chrome, Chromium, Brave, Edge or Vivaldi found.");
   assert.equal(none.desktopDisabled, true);
-  assert.equal(none.desktopNote, "Needs an X11 session. This is a Wayland session.");
+  assert.equal(none.desktopNote, "Desktop control is not available on this machine.");
 
   const permission = settingsModel({ ...view, desktop_unsupported: "Needs Accessibility permission for Forge.", desktop_needs_permission: true });
   assert.equal(permission.desktopDisabled, false, "the user can grant this by turning it on");
@@ -146,11 +146,11 @@ test("with no browser both features are off and say what they need", () => {
 });
 
 test("a machine that cannot run web check says why", () => {
-  const model = settingsModel(webView({ web_check_unsupported: "Needs socat, which relays the app out of the sandbox." }));
+  const model = settingsModel(webView({ web_check_unsupported: "Needs the sandbox, which is not available here." }));
   assert.equal(model.webCheckDisabled, true);
   assert.equal(model.webCheckEnabled, false);
-  assert.equal(model.webCheckNote, "Needs socat, which relays the app out of the sandbox.");
-  assert.equal(model.browserControlDisabled, false, "browser control does not need socat");
+  assert.equal(model.webCheckNote, "Needs the sandbox, which is not available here.");
+  assert.equal(model.browserControlDisabled, false, "browser control does not need the sandbox");
   assert.match(model.browserNote, /Form submits ask first/);
 });
 

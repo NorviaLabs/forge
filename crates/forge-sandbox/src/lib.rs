@@ -280,7 +280,7 @@ impl Unavailable {
     pub fn reason(&self) -> String {
         match self {
             Self::UnsupportedPlatform => {
-                "no sandbox on this platform — run under WSL2 on Windows".into()
+                "no sandbox on this platform — Forge runs on macOS only".into()
             }
             Self::MissingDependency(what) => format!("sandbox unavailable: {what} not found"),
             Self::CannotApply => {
@@ -303,13 +303,6 @@ pub fn availability() -> Result<(), Unavailable> {
             Ok(())
         } else {
             Err(Unavailable::CannotApply)
-        };
-    }
-    if cfg!(target_os = "linux") {
-        return match bwrap_path() {
-            None => Err(Unavailable::MissingDependency("bubblewrap")),
-            Some(bwrap) if bwrap_applicable(bwrap) => Ok(()),
-            Some(_) => Err(Unavailable::CannotApply),
         };
     }
     Err(Unavailable::UnsupportedPlatform)
@@ -336,115 +329,21 @@ fn seatbelt_applicable() -> bool {
     })
 }
 
-/// Where `bwrap` lives, if it is installed.
-///
-/// Looked up by absolute path rather than through `PATH`: this decides whether
-/// a process gets confined, so resolving it through an environment variable the
-/// agent could influence would put the boundary in reach of the thing it is
-/// meant to contain.
-/// Whether bubblewrap can actually create the sandbox's namespaces.
-///
-/// The binary existing is not enough: Ubuntu 24.04 restricts unprivileged
-/// user namespaces through AppArmor, and WebKitGTK installs bwrap there as a
-/// dependency. bwrap then fails at spawn ("loopback: Failed RTM_NEWADDR"), so
-/// every confined command, Forge's own local git included, failed with an
-/// unrelated error. Probed once with the namespaces the real wrapper uses and
-/// cached, like [`seatbelt_applicable`].
-fn bwrap_applicable(bwrap: &str) -> bool {
-    static APPLICABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *APPLICABLE.get_or_init(|| {
-        std::process::Command::new(bwrap)
-            .args([
-                "--ro-bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--unshare-net",
-                "--",
-                "true",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    })
-}
-
-fn bwrap_path() -> Option<&'static str> {
-    ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
-        .into_iter()
-        .find(|candidate| Path::new(candidate).exists())
-}
-
-/// Single-quote a string for POSIX `sh`.
-///
-/// The command is embedded in a script that also starts the relay, so it stops
-/// being its own argv element. Without quoting, a command containing a quote or
-/// a `;` would change the script's meaning — the same injection hazard as the
-/// SBPL literal escaping, in a different syntax.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
-/// Whether the in-sandbox relay program (socat) is installed: without it a
-/// confined command has no route out and no app can be offered in.
-pub fn relay_available() -> bool {
-    socat_path().is_some()
-}
-
-/// Whether an app can be offered to the host while it runs confined.
-///
-/// Linux needs socat, which relays the app's port out of its network
-/// namespace. macOS binds the app's own loopback port and the Seatbelt
-/// profile allows only that one.
+/// Whether an app can be offered to the host while it runs confined: the
+/// app binds its own loopback port and the Seatbelt profile allows only that
+/// one.
 pub fn ingress_supported() -> bool {
-    cfg!(target_os = "macos") || (cfg!(target_os = "linux") && relay_available())
+    cfg!(target_os = "macos")
 }
-
-/// Where `socat` lives, if it is installed.
-///
-/// Used as the relay that makes the egress proxy reachable from inside the
-/// sandbox — the same dependency and the same role Claude Code gives it. No
-/// client speaks "proxy over a Unix socket": `curl --unix-socket` addresses the
-/// target rather than the proxy, and cargo, git and npm have no equivalent at
-/// all. So something has to present the proxy as an ordinary TCP endpoint on
-/// the namespace's own loopback, and a battle-tested relay is a better answer
-/// than a hand-written one in the security path.
-///
-/// Absolute paths only, for the reason `bwrap_path` gives.
-fn socat_path() -> Option<&'static str> {
-    ["/usr/bin/socat", "/bin/socat", "/usr/local/bin/socat"]
-        .into_iter()
-        .find(|candidate| Path::new(candidate).exists())
-}
-
-/// The loopback port the in-sandbox relay listens on.
-///
-/// Fixed rather than negotiated: it lives inside the sandbox's own network
-/// namespace, which contains nothing else, so there is nobody to collide with.
-pub const SANDBOX_PROXY_PORT: u16 = 8118;
 
 /// Proxy environment for a confined command, when egress is granted.
 ///
-/// Points at the in-namespace relay, never at the host. These variables are a
+/// Points at the egress proxy's loopback port. These variables are a
 /// convenience for well-behaved clients, not the boundary — the boundary is
-/// that the namespace has no other route out.
+/// that the Seatbelt profile allows no other route out.
 pub fn egress_env(policy: &SandboxPolicy) -> Vec<(String, String)> {
-    if policy.egress_socket.is_none() && policy.egress_proxy_port.is_none() {
+    let Some(port) = policy.egress_proxy_port else {
         return Vec::new();
-    }
-    let port = if cfg!(target_os = "linux") {
-        SANDBOX_PROXY_PORT
-    } else {
-        match policy.egress_proxy_port {
-            Some(port) => port,
-            None => return Vec::new(),
-        }
     };
     let url = format!("http://127.0.0.1:{port}");
     [
@@ -474,11 +373,8 @@ pub struct SandboxPolicy {
     /// Loopback port of the egress proxy, when domain-filtered network access
     /// is granted. `None` denies the network outright.
     egress_proxy_port: Option<u16>,
-    /// Unix socket the egress proxy also serves on.
-    ///
-    /// Linux needs this and macOS does not. Under `--unshare-net` there is no
-    /// route to the host's loopback, so a TCP port is unreachable from inside;
-    /// a Unix socket is a filesystem object and a bind-mount still reaches it.
+    /// Unix socket the egress proxy also serves on, for clients told to send
+    /// plain requests there. Optional: the loopback port is the main route.
     egress_socket: Option<PathBuf>,
     /// When true, the whole git dir is writable, hooks and config included
     /// (see [`Self::with_git_open`]). Default is false: a bare policy keeps
@@ -517,60 +413,9 @@ pub struct SandboxPolicy {
     /// A Forge-owned directory for package-manager caches, writable and kept
     /// across sessions. See [`Self::with_tool_cache`].
     tool_cache: Option<PathBuf>,
-    /// A server the process runs, offered to the host through a socket in
-    /// a directory. See [`Self::with_ingress`].
-    ingress: Option<Ingress>,
-}
-
-/// A server inside the sandbox, relayed out through a Unix socket.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Ingress {
-    dir: PathBuf,
-    port: u16,
-}
-
-/// The file name of the ingress socket in its directory.
-pub const INGRESS_SOCKET_NAME: &str = "app.sock";
-
-/// The in-sandbox relay commands that run before the payload: the egress
-/// relay (a loopback TCP port onto the gateway's socket, waited for) and the
-/// ingress relay (a socket onto the app's loopback port). Each ends in a
-/// separator, so the payload's `exec` follows directly.
-fn relay_prelude(socat: &str, egress_socket: Option<&str>, ingress: Option<(&str, u16)>) -> String {
-    let mut script = String::new();
-    if let Some(socket) = egress_socket {
-        // Listen, then wait until the port answers: the command may reach
-        // for the network at once.
-        script.push_str(&format!(
-            "{socat} TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork \
-             UNIX-CONNECT:{socket} >/dev/null 2>&1 & \
-             for _ in 1 2 3 4 5 6 7 8 9 10; do \
-             {socat} -u OPEN:/dev/null TCP:127.0.0.1:{port} >/dev/null 2>&1 && break; \
-             sleep 0.1; done; ",
-            port = SANDBOX_PROXY_PORT,
-            socket = shell_quote(socket),
-        ));
-    }
-    if let Some((socket, port)) = ingress {
-        // Not waited for: nothing answers until the app listens, and the
-        // host keeps trying until it does. `unlink-early` replaces a stale
-        // socket; `mode=600` keeps other users off it.
-        script.push_str(&format!(
-            "{socat} UNIX-LISTEN:{socket},fork,unlink-early,mode=600 \
-             TCP:127.0.0.1:{port} >/dev/null 2>&1 & ",
-            socket = shell_quote(socket),
-        ));
-    }
-    script
-}
-
-/// Whether socat can take `path` as one address argument: no separators
-/// (`,` `:`), no quoting or spacing, nothing the shell would expand.
-fn socat_addressable(path: &str) -> bool {
-    path.starts_with('/')
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'))
+    /// The loopback port of a server the process runs and offers to the
+    /// host. See [`Self::with_ingress`].
+    ingress_port: Option<u16>,
 }
 
 /// Whether `dir` may be granted to sandboxed commands for writing (D5,
@@ -779,30 +624,16 @@ impl SandboxPolicy {
             tool_cache: None,
             extra_write_paths: Vec::new(),
             extra_loopback_ports: Vec::new(),
-            ingress: None,
+            ingress_port: None,
         }
     }
 
-    /// Offer a server the process runs on loopback `port` to the host.
-    ///
-    /// Under `--unshare-net` the host cannot reach the sandbox's loopback.
-    /// Inside, a relay listens on [`INGRESS_SOCKET_NAME`] in `dir` (bound in
-    /// writable) and forwards each connection to `127.0.0.1:port`; the host
-    /// connects to that socket. The server itself stays confined. Linux
-    /// only: on macOS no sandbox is built for such a policy yet.
-    pub fn with_ingress(mut self, dir: impl AsRef<Path>, port: u16) -> Self {
-        self.ingress = (port != 0).then(|| Ingress {
-            dir: dir.as_ref().to_path_buf(),
-            port,
-        });
+    /// Offer a server the process runs on loopback `port` to the host: the
+    /// profile lets it bind and accept on that one port, and nothing else on
+    /// loopback becomes reachable.
+    pub fn with_ingress(mut self, port: u16) -> Self {
+        self.ingress_port = (port != 0).then_some(port);
         self
-    }
-
-    /// The socket the host connects to, when an ingress is set.
-    pub fn ingress_socket(&self) -> Option<PathBuf> {
-        self.ingress
-            .as_ref()
-            .map(|ingress| ingress.dir.join(INGRESS_SOCKET_NAME))
     }
 
     /// Open the whole git dir for writing, hooks and config included.
@@ -1090,56 +921,10 @@ impl SandboxPolicy {
         self.egress_proxy_port
     }
 
-    /// Bind-mount the egress proxy's Unix socket into the sandbox.
-    ///
-    /// The Linux counterpart of [`Self::with_egress_proxy`]. Nothing else is
-    /// bind-mounted in, so this socket is the only one a confined process can
-    /// reach — which is what makes the proxy the only route out.
-    ///
-    /// Enforcement here is by what is *reachable*, not by what is *creatable*:
-    /// a confined process can still make its own `AF_UNIX` sockets. Blocking
-    /// that needs seccomp, and forge deliberately does not do it — the relay
-    /// runs *inside* the sandbox and needs exactly the syscall a filter would
-    /// remove, so a filter covering the whole sandbox would sever forge's own
-    /// egress. Codex can filter because it installs the filter after its
-    /// bridge is established; matching that means passing a connected file
-    /// descriptor in instead of running socat inside, which is a redesign of
-    /// the relay rather than a dependency away.
-    ///
-    /// What that leaves is a filesystem question, and the answer is partial.
-    /// State it plainly, because the shape of the guarantee is the security
-    /// property:
-    ///
-    /// **Covered.** `/run` and `/tmp` are masked with a tmpfs, which accounts
-    /// for docker.sock (root on the host), systemd, D-Bus, X11, and
-    /// `$XDG_RUNTIME_DIR` at `/run/user/$UID` — where ssh-agent and gpg-agent
-    /// live. The abstract `AF_UNIX` namespace is scoped to the network
-    /// namespace that `--unshare-net` replaces. Held by
-    /// `a_confined_command_reaches_workspace_sockets_but_not_masked_host_sockets`,
-    /// with an in-workspace connect as the control that keeps it from passing
-    /// vacuously.
-    ///
-    /// **Not covered.** `--ro-bind / /` exposes every other host path, and a
-    /// read-only *mount* does not stop `connect()` — that checks the inode,
-    /// not `MNT_READONLY`. A pathname socket outside the masked directories —
-    /// under `/var` or `/opt` most realistically, after `/home` was masked —
-    /// is reachable from inside the sandbox. The old worst case under `$HOME`
-    /// (`~/.docker`, Docker Desktop) is closed by the home-tree tmpfs above.
-    /// Reproduced by the `#[ignore]`d
-    /// `a_confined_command_can_still_reach_a_socket_under_home`, and tracked
-    /// in #390.
-    ///
-    /// Closing it needs a path-aware mechanism the mount namespace lacks.
-    /// seccomp-bpf cannot: it sees scalar registers and cannot dereference the
-    /// `sockaddr_un *`. seccomp user-notification can read the target's memory
-    /// but `seccomp_unotify(2)` says it "must not be used to make security
-    /// policy decisions about the system call, which would be inherently
-    /// race-prone". Landlock ABI 9's `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` is the
-    /// right primitive and restricts `connect(2)` on pathname sockets — ABI 5
-    /// shipped in 6.10, 6 in 6.12, 7 in 6.15, so it is far ahead of the kernels
-    /// forge runs on today. Adopt it opportunistically when it is reachable.
-    ///
-    /// macOS has no such gap: Seatbelt refuses `AF_UNIX` connects outright.
+    /// Let the confined process connect to the egress proxy's Unix socket,
+    /// named exactly in the profile, for clients that send plain requests
+    /// there instead of doing TLS themselves. Seatbelt refuses every other
+    /// `AF_UNIX` connect.
     pub fn with_egress_socket(mut self, path: impl AsRef<Path>) -> Self {
         self.egress_socket = Some(path.as_ref().to_path_buf());
         self
@@ -1444,8 +1229,7 @@ pub fn seatbelt_profile(policy: &SandboxPolicy) -> Option<String> {
     // talk to itself there (some dev servers do). Nothing else on loopback
     // becomes reachable, and a bind to 0.0.0.0 is still denied, so the app
     // never leaves this machine.
-    if let Some(ingress) = &policy.ingress {
-        let port = ingress.port;
+    if let Some(port) = policy.ingress_port {
         profile.push_str(&format!(
             "(allow network-bind (local ip \"localhost:{port}\"))\n"
         ));
@@ -1586,9 +1370,6 @@ pub fn wrap_shell_command(
     policy: &SandboxPolicy,
 ) -> Option<(String, Vec<String>)> {
     availability().ok()?;
-    if cfg!(target_os = "linux") {
-        return bubblewrap_invocation(shell, command, policy);
-    }
     let profile = seatbelt_profile(policy)?;
     Some((
         "/usr/bin/sandbox-exec".to_string(),
@@ -1609,7 +1390,7 @@ pub fn wrap_shell_command(
 ///
 /// The same profile applies: filesystem per `policy`, network denied except
 /// the egress proxy the policy names. `program` is resolved through `PATH`
-/// by the sandbox launcher (`sandbox-exec` / `bwrap` both `execvp`).
+/// by the sandbox launcher (`sandbox-exec` `execvp`s it).
 ///
 /// Returns `None` exactly when [`wrap_shell_command`] would: callers must not
 /// fall back to spawning unconfined.
@@ -1619,338 +1400,10 @@ pub fn wrap_command(
     policy: &SandboxPolicy,
 ) -> Option<(String, Vec<String>)> {
     availability().ok()?;
-    if cfg!(target_os = "linux") {
-        return bubblewrap_invocation_for(Payload::Argv { program, args }, policy);
-    }
     let profile = seatbelt_profile(policy)?;
     let mut argv = vec!["-p".to_string(), profile, program.to_string()];
     argv.extend(args.iter().cloned());
     Some(("/usr/bin/sandbox-exec".to_string(), argv))
-}
-
-/// What a bubblewrap invocation finally runs inside the namespace.
-enum Payload<'a> {
-    /// `shell -c command`, the shell tool's shape.
-    Shell { shell: &'a str, command: &'a str },
-    /// A program and its arguments, passed through without a shell.
-    Argv {
-        program: &'a str,
-        args: &'a [String],
-    },
-}
-
-/// Build the `bwrap` invocation for `policy`.
-///
-/// Bubblewrap applies binds in order and a later bind wins, which is the same
-/// last-match-wins property the Seatbelt profile relies on — and the same
-/// ordering hazard. The sequence is deliberate:
-///
-/// 1. `--ro-bind / /` — everything visible and readable, nothing writable.
-///    System paths and toolchains work; the network denial plus the masked
-///    user trees are what stop a secret leaving.
-/// 2. `--tmpfs /run /tmp /home /root` — user and socket trees vanish, which
-///    is the read boundary on Linux: `~/.ssh` and `~/.aws` do not exist here.
-/// 3. `--ro-bind-try <runtime path>` — re-expose only the selected user
-///    runtime and executable paths needed by the command.
-/// 4. `--bind <workspace>` — carve the workspace back out as writable.
-/// 5. `--ro-bind-try <workspace>/.git`, `.forge` — carve those back to
-///    read-only. Emitted last or they would be writable. `-try` because a
-///    workspace need not have either directory yet, and bwrap fails on a
-///    missing bind source.
-///
-/// `--unshare-net` denies egress. `--dev` and `--proc` are the minimum a shell
-/// needs; without them ordinary redirects fail the way `/dev/null` did on
-/// macOS.
-fn bubblewrap_invocation(
-    shell: &str,
-    command: &str,
-    policy: &SandboxPolicy,
-) -> Option<(String, Vec<String>)> {
-    bubblewrap_invocation_for(Payload::Shell { shell, command }, policy)
-}
-
-fn bubblewrap_invocation_for(
-    payload: Payload<'_>,
-    policy: &SandboxPolicy,
-) -> Option<(String, Vec<String>)> {
-    let bwrap = bwrap_path()?;
-    let root = policy.workspace_root.canonicalize().ok()?;
-    let root = root.to_str()?.to_string();
-    // The ingress directory must exist (it is bound in) and be a path socat
-    // reads as one address; and something must listen on it.
-    let ingress = match &policy.ingress {
-        Some(ingress) => {
-            let dir = ingress.dir.canonicalize().ok()?;
-            let dir = dir.to_str()?.to_string();
-            if !Path::new(&dir).is_dir() || !socat_addressable(&dir) {
-                return None;
-            }
-            let socket = format!("{dir}/{INGRESS_SOCKET_NAME}");
-            Some((socat_path()?, dir, socket, ingress.port))
-        }
-        None => None,
-    };
-
-    // Order is the security property here, and bwrap applies operations in
-    // sequence with the last one winning. The sequence below is not arbitrary:
-    //
-    //   1. read-only root      everything visible, nothing writable
-    //   2. mask user + socket dirs  hide /run, /tmp, /home, /root
-    //   3. re-expose the selected toolchain paths
-    //   4. bind the workspace  the one writable place, re-exposed over the mask
-    //   5. bind the egress socket, if granted
-    //   6. carve .git/.forge back to read-only
-    //
-    // Steps 2 and 3 are in this order because a workspace can itself live
-    // under one of the masked trees — a temp dir, or a checkout someone made
-    // under $HOME. Masking after binding hides the workspace, and bwrap then
-    // fails with "Can't chdir to /home/...". Masking first and re-binding
-    // over it keeps both properties.
-    let mut args = vec![
-        "--ro-bind".into(),
-        "/".into(),
-        "/".into(),
-        "--dev".into(),
-        "/dev".into(),
-        "--proc".into(),
-        "/proc".into(),
-        "--unshare-net".into(),
-        // Its own process space, ended with the command: everything it
-        // started (a `&` or `setsid` child included) ends when it does, and
-        // `/proc` shows only its own processes. `--unshare-pid` alone is not
-        // enough — bwrap's reaper would stay as PID 1 with the leftovers;
-        // `--die-with-parent` takes it down when bwrap exits (and ends the
-        // sandbox if Forge dies). Not `--as-pid-1`: a command as PID 1
-        // ignores signals it has no handler for, Ctrl-C included.
-        "--unshare-pid".into(),
-        "--die-with-parent".into(),
-    ];
-
-    // Mask the directories where user data and Unix sockets live.
-    // `--ro-bind / /` puts every host path into view — /var/run/docker.sock
-    // (root on the host) among them — and a read-only *mount* does not
-    // reliably stop `connect()`, because that checks the inode rather than
-    // MNT_READONLY.
-    //
-    // A tmpfs over a directory makes every path under it vanish: reads
-    // report ENOENT rather than EPERM. That is the Linux half of the read
-    // boundary — the macOS Seatbelt profile expresses the same deny as a
-    // file-read refusal — and it covers the two places secrets live per-user:
-    // $HOME and the sockets under it (~/.docker, ssh-agent, gpg-agent), and
-    // /run+/tmp where the rest of the host sockets sit (docker.sock, systemd,
-    // D-Bus, $XDG_RUNTIME_DIR).
-    //
-    // `/var/run` is deliberately absent: on modern Linux it is a symlink to
-    // `/run`, and bwrap cannot mount a tmpfs onto a symlink — it fails with
-    // "Can't mount tmpfs on /newroot/var/run" and takes the whole invocation
-    // with it. Masking `/run` covers both, because the symlink resolves there.
-    //
-    // The home masks come before the workspace bind below: a workspace that
-    // lives under /home or /root must be re-exposed by that bind, exactly as
-    // a workspace under /tmp is.
-    args.extend([
-        "--tmpfs".into(),
-        "/run".into(),
-        "--tmpfs".into(),
-        "/tmp".into(),
-        "--tmpfs".into(),
-        "/home".into(),
-        "--tmpfs".into(),
-        "/root".into(),
-    ]);
-
-    // Re-expose only the runtime paths selected from the host environment.
-    // A `--dir` is needed for each missing parent below a masked home tree;
-    // it does not grant read access by itself. Binding the original path (not
-    // its canonical spelling) keeps PATH entries that are symlinks usable.
-    for path in policy
-        .toolchain_read_paths
-        .iter()
-        .chain(policy.toolchain_executable_paths.iter())
-        // Everything outside the masks is already visible through the
-        // read-only root. Rebinding it is not just redundant: binding a path
-        // that is a symlink (`/usr/bin/go` -> the tool cache, alternatives)
-        // makes bwrap fail with "Can't create file at ...", and the whole
-        // command with it.
-        .filter(|path| is_under_bwrap_mask(path))
-    {
-        let path = path.to_str()?.to_string();
-        let path_ref = Path::new(&path);
-        if let Some(mask) = masked_home_root(path_ref) {
-            let destination = if path_ref.is_dir() {
-                path_ref
-            } else {
-                path_ref.parent()?
-            };
-            let relative = destination.strip_prefix(mask).ok()?;
-            let mut parent = mask.to_path_buf();
-            for component in relative.components() {
-                if let std::path::Component::Normal(component) = component {
-                    parent.push(component);
-                    let parent = parent.to_str()?.to_string();
-                    if !args
-                        .windows(2)
-                        .any(|window| window[0] == "--dir" && window[1] == parent)
-                    {
-                        args.extend(["--dir".into(), parent]);
-                    }
-                }
-            }
-        }
-        args.extend(["--ro-bind-try".into(), path.clone(), path]);
-    }
-
-    // The one writable place, re-exposed over the mask above — or, for a
-    // read-only policy, re-exposed without write access.
-    let root_bind = if policy.workspace_writable {
-        "--bind"
-    } else {
-        "--ro-bind"
-    };
-    args.extend([root_bind.into(), root.clone(), root.clone()]);
-
-    if let Some(tmp) = &policy.session_tmp {
-        let tmp = tmp.canonicalize().ok()?.to_str()?.to_string();
-        args.extend(["--bind".into(), tmp.clone(), tmp]);
-    }
-
-    // A linked worktree's git metadata lives outside the workspace root.
-    // It is mounted read-only for repository discovery; git mutation spawns
-    // opt into writable mounts.
-    for dir in &policy.linked_git_dirs {
-        let dir = dir.to_str()?.to_string();
-        let bind = if policy.git_writable && policy.workspace_writable {
-            "--bind"
-        } else {
-            "--ro-bind"
-        };
-        args.extend([bind.into(), dir.clone(), dir]);
-    }
-
-    // The one route out, when egress is granted at all. Bound after the mask
-    // for the same reason as the workspace: the socket may live under /tmp.
-    let relay = match (&policy.egress_socket, socat_path()) {
-        // A grant can outlive the proxy that backs it: the session's proxy dies
-        // and takes its socket file with it, while the grant is still attached
-        // to the next command. Binding a source that no longer exists makes
-        // bwrap refuse to start, and the caller then sees the generic
-        // message — which points at the wrong thing entirely. Drop the dead
-        // grant instead and run with no route out, which is what a dead proxy
-        // means; still fail closed, just legibly.
-        (Some(socket), _) if !socket.exists() => None,
-        (Some(socket), Some(socat)) => {
-            let socket = socket.to_str()?.to_string();
-            args.extend(["--bind".into(), socket.clone(), socket.clone()]);
-            Some((socat, socket))
-        }
-        // Granting egress without a relay would bind a socket no client can
-        // use. Fail closed: no relay means no route out, not a broken one.
-        (Some(_), None) => return None,
-        (None, _) => None,
-    };
-
-    // Carved back out last, because the last matching bind wins: emitted
-    // before the workspace bind, these would be overridden and `.git` would be
-    // writable.
-    for path in SandboxPolicy::readonly_subpaths_of(Path::new(&root), policy.git_writable) {
-        let path = path.to_str()?.to_string();
-        args.extend(["--ro-bind-try".into(), path.clone(), path]);
-    }
-
-    // Paths the caller named explicitly come last, so they hold even inside
-    // a carve-out above (Forge keeps managed worktrees under `.forge/`), as
-    // they do in the Seatbelt profile. Each is bound exactly: a grant opens
-    // what was granted, not its parent. A path that does not exist yet is
-    // skipped rather than widened to its parent, so creating it fails
-    // closed; callers name the directory something is created in.
-    for path in &policy.extra_write_paths {
-        if path.is_dir() {
-            let path = path.to_str()?.to_string();
-            args.extend(["--bind".into(), path.clone(), path]);
-        }
-    }
-
-    // The ingress relay creates its socket here. Last, so no carve-out
-    // above can hide it.
-    if let Some((_, dir, _, _)) = &ingress {
-        args.extend(["--bind".into(), dir.clone(), dir.clone()]);
-    }
-
-    args.extend(["--chdir".into(), root, "--".into()]);
-
-    // Relays run first, inside the namespace, then `exec` hands over to the
-    // payload so it keeps the shell's pid and signals reach it; the relays
-    // die with the namespace.
-    //
-    // The relays' stdout and stderr go to /dev/null, and this is not
-    // tidiness. A backgrounded process inherits the pipes, so a caller
-    // reading the command's output to EOF — which is what
-    // `Command::output()` does — waits on the relays too. They run for the
-    // lifetime of the sandbox, so that wait never ends: every sandboxed
-    // command with a relay would hang forever rather than return. Closing
-    // their ends is what lets the caller see EOF when the command finishes.
-    let relay_socat = relay
-        .as_ref()
-        .map(|(socat, _)| *socat)
-        .or(ingress.as_ref().map(|(socat, _, _, _)| *socat));
-    let prelude = relay_socat.map(|socat| {
-        relay_prelude(
-            socat,
-            relay.as_ref().map(|(_, socket)| socket.as_str()),
-            ingress
-                .as_ref()
-                .map(|(_, _, socket, port)| (socket.as_str(), *port)),
-        )
-    });
-
-    match payload {
-        Payload::Argv {
-            program,
-            args: program_args,
-        } => {
-            if let Some(prelude) = prelude {
-                // `exec "$@"` so the program replaces the shell and is never
-                // re-parsed by it — its arguments stay argv elements.
-                args.extend([
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    format!("{prelude}exec \"$@\""),
-                    "sh".into(),
-                ]);
-            }
-            args.push(program.to_string());
-            args.extend(program_args.iter().cloned());
-        }
-        Payload::Shell { shell, command } => match prelude {
-            Some(prelude) => {
-                let script = format!("{prelude}exec {shell} -c {}", shell_quote(command));
-                args.extend([shell.to_string(), "-c".into(), script]);
-            }
-            None => {
-                args.extend([shell.to_string(), "-c".into(), command.to_string()]);
-            }
-        },
-    }
-
-    Some((bwrap.to_string(), args))
-}
-
-/// Whether `path` lies under one of the trees the bubblewrap invocation
-/// masks with a tmpfs, and so must be bound back to be visible.
-fn is_under_bwrap_mask(path: &Path) -> bool {
-    ["/run", "/tmp", "/home", "/root"]
-        .iter()
-        .any(|mask| path.starts_with(mask))
-}
-
-fn masked_home_root(path: &Path) -> Option<&'static Path> {
-    if path.starts_with("/home") {
-        Some(Path::new("/home"))
-    } else if path.starts_with("/root") {
-        Some(Path::new("/root"))
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -2659,10 +2112,10 @@ mod tests {
 
     #[test]
     fn unavailable_reasons_are_user_facing() {
-        assert!(Unavailable::UnsupportedPlatform.reason().contains("WSL2"));
-        assert!(Unavailable::MissingDependency("bubblewrap")
+        assert!(Unavailable::UnsupportedPlatform.reason().contains("macOS"));
+        assert!(Unavailable::MissingDependency("sandbox-exec")
             .reason()
-            .contains("bubblewrap"));
+            .contains("sandbox-exec"));
     }
 
     #[cfg(target_os = "macos")]
@@ -2684,729 +2137,21 @@ mod tests {
         assert!(args[1].contains("(deny default)"));
         assert_eq!(&args[2..], &["/bin/bash", "-c", "echo hi"]);
     }
-
-    /// Written when Linux had no backend, so it asserted `None` on every
-    /// non-macOS host. Linux confines now, so the contract is not "not macOS
-    /// means no sandbox" — it is "no sandbox means no invocation".
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn wrap_shell_command_follows_availability() {
-        let ws = workspace();
-        let wrapped = wrap_shell_command(
-            "/bin/sh",
-            "echo hi",
-            &SandboxPolicy::for_workspace(ws.path()),
-        );
-        assert_eq!(
-            wrapped.is_some(),
-            availability().is_ok(),
-            "a host that can confine must produce an invocation, and one that cannot must not"
-        );
-    }
 }
 
 #[cfg(test)]
-mod bubblewrap_tests {
+mod profile_env_tests {
     use super::*;
 
     fn workspace() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
     }
 
-    /// Argument order is the security property, so it is asserted directly
-    /// rather than by set membership. Bubblewrap takes the last matching bind,
-    /// so a `.git` carve-out emitted before the writable workspace bind would
-    /// be silently overridden — the same hazard as the Seatbelt rule ordering.
-    #[test]
-    fn readonly_carveouts_come_after_the_writable_bind() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "echo hi", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return; // bwrap not installed on this host; nothing to assert
-        };
-        let root = ws.path().canonicalize().unwrap();
-        let root = root.to_str().unwrap();
-
-        let writable = args.iter().position(|a| a == "--bind").unwrap();
-        let git = args
-            .iter()
-            .position(|a| a == &format!("{root}/.git"))
-            .expect("the .git carve-out must be present");
-        assert!(
-            writable < git,
-            "a .git bind before the workspace bind would be overridden"
-        );
-    }
-
-    /// A linked worktree's gitdir is bound writable (like the workspace) and
-    /// its hooks are bound back read-only *after* that writable bind — the
-    /// same ordering property the `.git` carve-out asserts.
-    #[test]
-    fn linked_worktree_metadata_is_bound_writable_and_hooks_stay_readonly() {
-        let repo = workspace();
-        let gitdir = repo.path().join(".git/worktrees/session-1");
-        std::fs::create_dir_all(&gitdir).unwrap();
-        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
-        let ws = tempfile::tempdir().unwrap();
-        std::fs::write(
-            ws.path().join(".git"),
-            format!("gitdir: {}\n", gitdir.display()),
-        )
-        .unwrap();
-        std::fs::write(
-            gitdir.join("gitdir"),
-            format!("{}\n", ws.path().join(".git").display()),
-        )
-        .unwrap();
-
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_git_open();
-        let Some((_, args)) = bubblewrap_invocation("sh", "git status", &policy) else {
-            return; // bwrap not installed on this host; nothing to assert
-        };
-        let gitdir = gitdir.canonicalize().unwrap();
-        let gitdir_str = gitdir.to_str().unwrap();
-        let common = repo.path().join(".git").canonicalize().unwrap();
-        let common_str = common.to_str().unwrap();
-
-        for dir in [gitdir_str, common_str] {
-            assert!(
-                args.windows(3)
-                    .any(|w| w[0] == "--bind" && w[1] == dir && w[2] == dir),
-                "{dir} must be bound writable"
-            );
-        }
-    }
-
-    #[test]
-    fn network_is_unshared_and_user_homes_are_masked() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "echo hi", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        assert!(
-            args.iter().any(|a| a == "--unshare-net"),
-            "egress must be denied"
-        );
-        let ro_root = args
-            .windows(3)
-            .any(|w| w[0] == "--ro-bind" && w[1] == "/" && w[2] == "/");
-        assert!(ro_root, "system paths stay readable but not writable");
-
-        // The trees where user data and credentials live are masked with a
-        // private tmpfs, so `cat ~/.ssh/...` sees an empty directory rather
-        // than a secret. Masked *before* the workspace bind, so a workspace
-        // under /home or /root is re-exposed — the same ordering rule as a
-        // workspace under /tmp.
-        let workspace_bind = args.iter().position(|a| a == "--bind").unwrap();
-        for home in ["/home", "/root"] {
-            let mask = args
-                .windows(2)
-                .position(|w| w[0] == "--tmpfs" && w[1] == home)
-                .expect("the home tree must be masked");
-            assert!(
-                mask < workspace_bind,
-                "the {home} mask must precede the workspace bind, or a \
-                 workspace inside {home} would be hidden"
-            );
-        }
-    }
-
-    /// Paths named with `with_write_path` hold inside the read-only
-    /// `.forge` carve-out, as they do in the Seatbelt profile, and are bound
-    /// exactly. A path that does not exist yet is not widened to its parent.
-    #[test]
-    fn extra_write_paths_are_bound_after_the_readonly_carve_out() {
-        let ws = workspace();
-        let worktrees = ws.path().join(".forge/local/worktrees");
-        std::fs::create_dir_all(&worktrees).unwrap();
-        let missing = ws.path().join(".forge/local/not-yet");
-        let policy = SandboxPolicy::for_workspace(ws.path())
-            .with_write_path(&worktrees)
-            .with_write_path(&missing);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return;
-        };
-        let worktrees = worktrees.canonicalize().unwrap();
-        let worktrees = worktrees.to_str().unwrap();
-        let forge = Path::new(worktrees).parent().unwrap().parent().unwrap();
-        let carve = args
-            .windows(2)
-            .position(|w| w[0] == "--ro-bind-try" && Path::new(&w[1]) == forge)
-            .expect(".forge is carved back to read-only");
-        let bind = args
-            .windows(3)
-            .position(|w| w[0] == "--bind" && w[1] == worktrees && w[2] == worktrees)
-            .expect("the named write path is bound writable");
-        assert!(bind > carve, "the write path must come after the carve-out");
-        assert!(
-            !args.iter().any(|arg| arg.ends_with("not-yet")),
-            "a missing write path is skipped, not bound: {args:?}"
-        );
-        assert!(
-            !args
-                .windows(2)
-                .any(|w| w[0] == "--bind" && Path::new(&w[1]) == forge.join("local")),
-            "a missing write path is not widened to its parent"
-        );
-    }
-
-    #[test]
-    fn an_executable_under_home_is_reexposed_after_command_access() {
-        let ws = workspace();
-        let home = tempfile::tempdir().unwrap();
-        let exe = home.path().join("forge");
-        std::fs::write(&exe, "").unwrap();
-        let policy = SandboxPolicy::for_workspace(ws.path())
-            .with_command_access("true")
-            .with_executable(&exe);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return;
-        };
-        let exe = exe.to_str().unwrap();
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--ro-bind-try" && w[1] == exe),
-            "the executable must be rebound read-only: {args:?}"
-        );
-    }
-
-    /// A toolchain outside the masks is already visible, and is not bound
-    /// again: `/usr/bin/go` is a symlink on GitHub's runners, and binding a
-    /// symlink made bwrap refuse to start the command at all.
-    #[test]
-    fn toolchains_outside_the_masks_are_not_rebound() {
-        let ws = workspace();
-        let mut policy = SandboxPolicy::for_workspace(ws.path());
-        policy.toolchain_executable_paths = vec![
-            PathBuf::from("/usr/bin/go"),
-            PathBuf::from("/home/forge-user/.local/bin/gh"),
-        ];
-        let Some((_, args)) = bubblewrap_invocation("sh", "go version", &policy) else {
-            return;
-        };
-        assert!(
-            !args.iter().any(|arg| arg == "/usr/bin/go"),
-            "a visible toolchain must not be rebound: {args:?}"
-        );
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--ro-bind-try" && w[1] == "/home/forge-user/.local/bin/gh"),
-            "a toolchain under a mask is still rebound"
-        );
-    }
-
-    #[test]
-    fn masked_home_reexposes_only_selected_toolchain_paths() {
-        let ws = workspace();
-        let mut policy = SandboxPolicy::for_workspace(ws.path());
-        policy.toolchain_read_paths = vec![
-            PathBuf::from("/home/forge-user/.cargo/bin"),
-            PathBuf::from("/home/forge-user/.rustup"),
-        ];
-        policy.toolchain_executable_paths = vec![PathBuf::from("/home/forge-user/.local/bin/gh")];
-        let Some((_, args)) = bubblewrap_invocation("sh", "cargo build", &policy) else {
-            return;
-        };
-
-        for path in [
-            "/home/forge-user/.cargo/bin",
-            "/home/forge-user/.rustup",
-            "/home/forge-user/.local/bin/gh",
-        ] {
-            assert!(
-                args.windows(3)
-                    .any(|window| window[0] == "--ro-bind-try" && window[1] == path),
-                "selected toolchain path must be rebound: {path}"
-            );
-        }
-        assert!(
-            args.iter().any(|arg| arg == "/home/forge-user/.cargo"),
-            "masked home parents must be recreated before the bind"
-        );
-        assert!(
-            !args.iter().any(|arg| arg == "/home/forge-user/.config"),
-            "unrelated home configuration must remain masked"
-        );
-    }
-
-    /// The read boundary, pinned at the profile level (the kernel-level
-    /// counterpart lives in `tests/sandbox_enforcement.rs`): the per-user
-    /// temp tree and mounted volumes are denied, and the session's own trees
-    /// are reopened after the denies.
-    #[test]
-    fn shared_temp_and_volumes_are_denied_and_the_workspace_reopened() {
-        let ws = workspace();
-        let profile = seatbelt_profile(&SandboxPolicy::for_workspace(ws.path())).unwrap();
-        let temp = std::env::temp_dir().canonicalize().unwrap();
-        let deny = profile
-            .find(&format!(
-                "(deny file-read* (subpath \"{}\"))",
-                temp.display()
-            ))
-            .expect("the shared temp tree is denied");
-        assert!(profile.contains("(deny file-read* (subpath \"/Volumes\"))"));
-
-        let canonical = ws.path().canonicalize().unwrap();
-        let reopen = profile
-            .rfind(&format!("(subpath \"{}\")", canonical.display()))
-            .expect("the workspace must be readable");
-        assert!(reopen > deny);
-    }
-
-    /// `bwrap` is resolved by absolute path, never through `PATH`: this call
-    /// decides whether a process is confined, so letting an environment
-    /// variable pick the binary would put the boundary inside the blast radius.
-    #[test]
-    fn bwrap_is_never_resolved_through_path() {
-        if let Some(path) = bwrap_path() {
-            assert!(path.starts_with('/'), "must be absolute, got {path}");
-        }
-    }
-
-    /// Without a grant there is no route out at all: the network namespace is
-    /// unshared and nothing is bind-mounted to reach past it.
-    #[test]
-    fn no_egress_grant_means_no_route_out() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        assert!(args.iter().any(|a| a == "--unshare-net"));
-        assert!(
-            !args.iter().any(|a| a.ends_with(".sock")),
-            "nothing should be bound in without a grant"
-        );
-    }
-
-    /// The socket is bind-mounted *after* --unshare-net, which is the whole
-    /// trick: the namespace removes every network route, and a filesystem
-    /// object survives that.
-    /// A grant can outlive the proxy that backs it. Binding a source that no
-    /// longer exists makes bwrap refuse to start, so the command never runs and
-    /// the caller is told "blocked by the sandbox" — an
-    /// explanation that has nothing to do with a dead egress proxy.
-    #[test]
-    fn a_grant_whose_socket_has_vanished_is_dropped_rather_than_bound() {
-        let ws = workspace();
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("egress.sock");
-        // Deliberately never created: this is the proxy-died-first case.
-
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_egress_socket(&sock);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return;
-        };
-
-        assert!(
-            !args.iter().any(|a| a == sock.to_str().unwrap()),
-            "a socket that does not exist must not be bound: {args:?}"
-        );
-        // Still fails closed: no relay, and the network stays unshared.
-        assert!(args.iter().any(|a| a == "--unshare-net"), "{args:?}");
-    }
-
-    #[test]
-    fn a_granted_socket_is_bound_in_after_the_network_is_unshared() {
-        let ws = workspace();
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("egress.sock");
-        std::fs::write(&sock, b"").unwrap();
-
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_egress_socket(&sock);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return;
-        };
-
-        let unshare = args.iter().position(|a| a == "--unshare-net").unwrap();
-        let bound = args
-            .iter()
-            .position(|a| a == sock.to_str().unwrap())
-            .expect("the granted socket must be bound in");
-        assert!(
-            unshare < bound,
-            "the bind must follow the unshare, or it is binding into the host namespace"
-        );
-    }
-
-    /// A read-only workspace is bound with `--ro-bind`, never `--bind`.
-    #[test]
-    fn read_only_workspace_is_bound_read_only() {
-        let ws = workspace();
-        let root = ws.path().canonicalize().unwrap();
-        let root = root.to_str().unwrap();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_read_only_workspace();
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return; // bwrap not installed on this host; nothing to assert
-        };
-        assert!(
-            args.windows(3)
-                .any(|w| w[0] == "--ro-bind" && w[1] == root && w[2] == root),
-            "{args:?}"
-        );
-        assert!(
-            !args.windows(2).any(|w| w[0] == "--bind" && w[1] == root),
-            "the workspace must not be bound writable: {args:?}"
-        );
-    }
-
-    /// An argv payload runs the program directly after `--`, with its
-    /// arguments as separate elements, and dies with bwrap.
-    #[test]
-    fn argv_payload_runs_the_program_without_a_shell() {
-        let ws = workspace();
-        let args = vec!["serve".to_string(), "a b; rm -rf /".to_string()];
-        let Some((_, argv)) = bubblewrap_invocation_for(
-            Payload::Argv {
-                program: "mcp-server",
-                args: &args,
-            },
-            &SandboxPolicy::for_workspace(ws.path()),
-        ) else {
-            return; // bwrap not installed on this host; nothing to assert
-        };
-        let dashdash = argv.iter().position(|a| a == "--").unwrap();
-        assert_eq!(
-            &argv[dashdash + 1..],
-            ["mcp-server", "serve", "a b; rm -rf /"]
-        );
-        assert!(argv[..dashdash].iter().any(|a| a == "--die-with-parent"));
-        assert!(argv.iter().any(|a| a == "--unshare-net"));
-    }
-
-    /// With egress, the relay starts first and then `exec "$@"` hands over to
-    /// the program, whose argv is passed positionally rather than re-parsed.
-    #[test]
-    fn argv_payload_with_egress_execs_the_program_after_the_relay() {
-        let ws = workspace();
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("egress.sock");
-        std::fs::write(&sock, b"").unwrap();
-        let args = vec!["--x".to_string()];
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_egress_socket(&sock);
-        let Some((_, argv)) = bubblewrap_invocation_for(
-            Payload::Argv {
-                program: "mcp-server",
-                args: &args,
-            },
-            &policy,
-        ) else {
-            return; // bwrap or socat not installed on this host
-        };
-        let dashdash = argv.iter().position(|a| a == "--").unwrap();
-        let tail = &argv[dashdash + 1..];
-        assert_eq!(tail[0], "/bin/sh");
-        assert_eq!(tail[1], "-c");
-        assert!(tail[2].ends_with("exec \"$@\""), "{}", tail[2]);
-        assert_eq!(&tail[3..], ["sh", "mcp-server", "--x"]);
-    }
-
-    #[test]
-    fn an_unresolvable_workspace_yields_no_invocation() {
-        assert!(bubblewrap_invocation(
-            "sh",
-            "echo hi",
-            &SandboxPolicy::for_workspace("/nope/missing")
-        )
-        .is_none());
-    }
-}
-
-#[cfg(test)]
-mod relay_tests {
-    use super::*;
-
-    fn workspace() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
-    }
-
-    /// Host Unix sockets live in /run, /var/run and /tmp. `--ro-bind / /` puts
-    /// them all in view — /var/run/docker.sock among them, which is root on the
-    /// host — and a read-only *mount* does not reliably stop `connect()`,
-    /// because that checks the inode rather than MNT_READONLY. Masking the
-    /// three conventional locations removes the class instead of denylisting
-    /// the ones we happened to think of.
-    #[test]
-    fn socket_directories_are_masked() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        for dir in ["/run", "/tmp"] {
-            assert!(
-                args.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == dir),
-                "{dir} must be masked or host sockets stay reachable"
-            );
-        }
-        // Masking this would abort the whole invocation: it is a symlink to
-        // /run on modern Linux and bwrap cannot mount a tmpfs onto a symlink.
-        assert!(
-            !args
-                .windows(2)
-                .any(|w| w[0] == "--tmpfs" && w[1] == "/var/run"),
-            "/var/run is a symlink to /run; masking it makes bwrap fail"
-        );
-    }
-
-    /// A workspace can live under /tmp — a temp dir, or a checkout someone
-    /// made there. Masking /tmp after binding it hides the workspace and bwrap
-    /// fails with "Can't chdir". The mask must come first and the bind must
-    /// re-expose it.
-    #[test]
-    fn a_workspace_under_tmp_survives_the_mask() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        let root = ws.path().canonicalize().unwrap();
-        let root = root.to_str().unwrap();
-
-        let mask = args
-            .windows(2)
-            .position(|w| w[0] == "--tmpfs" && w[1] == "/tmp")
-            .expect("/tmp must be masked");
-        let bind = args
-            .windows(3)
-            .position(|w| w[0] == "--bind" && w[1] == root && w[2] == root)
-            .expect("the workspace must be bound");
-        assert!(
-            mask < bind,
-            "the mask must precede the workspace bind, or a workspace under /tmp is hidden"
-        );
-    }
-
-    /// The workspace was bound twice at one point, across two commits that each
-    /// added it. Harmless but a sign the ordering was not being read as a
-    /// whole; pinned so it stays single.
-    #[test]
-    fn each_path_is_bound_exactly_once() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        let root = ws.path().canonicalize().unwrap();
-        let binds = args
-            .windows(3)
-            .filter(|w| w[0] == "--bind" && w[1] == root.to_str().unwrap())
-            .count();
-        assert_eq!(
-            binds, 1,
-            "the workspace must be bound once, not {binds} times"
-        );
-    }
-
-    /// The mask must follow the read-only root, or the root wins and the
-    /// sockets are back.
-    #[test]
-    fn masking_follows_the_readonly_root() {
-        let ws = workspace();
-        let Some((_, args)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        let ro_root = args
-            .windows(3)
-            .position(|w| w[0] == "--ro-bind" && w[1] == "/" && w[2] == "/")
-            .unwrap();
-        let mask = args.iter().position(|a| a == "--tmpfs").unwrap();
-        assert!(ro_root < mask, "a mask before the root would be overridden");
-    }
-
-    /// Granting egress without a relay would bind a socket no client can speak
-    /// to. Fail closed rather than ship a route that silently does not work.
-    #[test]
-    fn egress_without_a_relay_yields_no_invocation() {
-        if socat_path().is_some() {
-            return; // this host has socat, so the negative case is unobservable
-        }
-        let ws = workspace();
-        let dir = workspace();
-        let sock = dir.path().join("egress.sock");
-        std::fs::write(&sock, b"").unwrap();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_egress_socket(&sock);
-        assert!(bubblewrap_invocation("sh", "true", &policy).is_none());
-    }
-
-    /// The command is embedded in a script alongside the relay, so it stops
-    /// being its own argv element. A quote or a `;` in it must not be able to
-    /// change what the script does — the same injection hazard as the SBPL
-    /// literal escaping, in a different syntax.
-    ///
-    /// Asserted by round-tripping through a real shell rather than by
-    /// inspecting the escaped text: `'\''` is correct POSIX quoting but
-    /// contains substrings that look alarming, so eyeballing it proves
-    /// nothing. What matters is that the shell hands the value back unchanged
-    /// as exactly one word.
-    #[test]
-    fn the_user_command_cannot_break_out_of_the_relay_script() {
-        for hostile in [
-            "echo hi",
-            "x'; reboot; echo '",
-            "a\"b",
-            "$(reboot)",
-            "`reboot`",
-            "x; rm -rf /",
-            "trailing'",
-        ] {
-            let script = format!("printf %s {}", shell_quote(hostile));
-            let out = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&script)
-                .output()
-                .expect("run sh");
-            assert!(out.status.success(), "script did not parse: {script}");
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout),
-                hostile,
-                "the shell must return the command unchanged, not execute part of it"
-            );
-        }
-    }
-
-    #[test]
-    fn proxy_env_points_at_the_relay_never_the_host() {
-        let ws = workspace();
-        let dir = workspace();
-        let sock = dir.path().join("egress.sock");
-        // Grant both forms: Linux routes over the socket, macOS over the port.
-        let policy = SandboxPolicy::for_workspace(ws.path())
-            .with_egress_socket(&sock)
-            .with_egress_proxy(9418);
-        let env = egress_env(&policy);
-        assert!(!env.is_empty());
-        for (name, value) in &env {
-            assert!(
-                value.contains("127.0.0.1"),
-                "{name} must point inside the namespace, got {value}"
-            );
-        }
-        // Both spellings, because tools disagree about which they read.
-        assert!(env.iter().any(|(n, _)| n == "HTTP_PROXY"));
-        assert!(env.iter().any(|(n, _)| n == "http_proxy"));
-    }
-
-    // ------------------------------------------------------------ ingress
-
-    #[test]
-    fn the_ingress_relay_listens_on_the_socket_and_forwards_to_the_app_port() {
-        let script = relay_prelude("/usr/bin/socat", None, Some(("/tmp/s/app.sock", 5173)));
-        assert!(
-            script.contains(
-                "/usr/bin/socat UNIX-LISTEN:'/tmp/s/app.sock',fork,unlink-early,mode=600 \
-                 TCP:127.0.0.1:5173 >/dev/null 2>&1 &"
-            ),
-            "{script}"
-        );
-        assert!(!script.contains("TCP-LISTEN"), "no egress relay: {script}");
-    }
-
-    /// The egress relay keeps its shape: listen on the proxy port, wait
-    /// until it answers, then go on.
-    #[test]
-    fn the_egress_relay_listens_and_is_waited_for() {
-        let script = relay_prelude("/usr/bin/socat", Some("/tmp/e/egress.sock"), None);
-        assert!(
-            script.starts_with(&format!(
-                "/usr/bin/socat TCP-LISTEN:{SANDBOX_PROXY_PORT},bind=127.0.0.1,reuseaddr,fork \
-                 UNIX-CONNECT:'/tmp/e/egress.sock' >/dev/null 2>&1 & "
-            )),
-            "{script}"
-        );
-        assert!(script.ends_with("sleep 0.1; done; "), "{script}");
-        assert!(
-            !script.contains("UNIX-LISTEN"),
-            "no ingress relay: {script}"
-        );
-    }
-
-    #[test]
-    fn egress_and_ingress_relays_start_together() {
-        let script = relay_prelude(
-            "/usr/bin/socat",
-            Some("/tmp/e/egress.sock"),
-            Some(("/tmp/s/app.sock", 3000)),
-        );
-        assert!(script.contains("TCP-LISTEN:"), "{script}");
-        assert!(script.contains("UNIX-LISTEN:'/tmp/s/app.sock'"), "{script}");
-        assert!(script.contains("TCP:127.0.0.1:3000"), "{script}");
-    }
-
-    #[test]
-    fn the_ingress_socket_is_named_in_its_directory() {
-        let ws = workspace();
-        let dir = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        assert_eq!(
-            policy.ingress_socket(),
-            Some(dir.path().join(INGRESS_SOCKET_NAME))
-        );
-        assert_eq!(
-            SandboxPolicy::for_workspace(ws.path()).ingress_socket(),
-            None
-        );
-    }
-
-    #[test]
-    fn an_ingress_needs_a_port() {
-        let ws = workspace();
-        let dir = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 0);
-        assert_eq!(policy.ingress_socket(), None);
-    }
-
-    /// Without socat nothing could listen on the socket: fail closed rather
-    /// than start an app nobody can reach.
-    #[test]
-    fn ingress_without_a_relay_yields_no_invocation() {
-        if socat_path().is_some() {
-            return; // this host has socat, so the negative case is unobservable
-        }
-        if bwrap_path().is_none() {
-            return;
-        }
-        let ws = workspace();
-        let dir = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        assert!(bubblewrap_invocation("sh", "true", &policy).is_none());
-    }
-
-    /// socat splits its addresses on `,` and `:`: a directory whose path
-    /// holds one could make the relay listen somewhere else. Refused.
-    #[test]
-    fn an_ingress_dir_socat_cannot_address_yields_no_invocation() {
-        if bwrap_path().is_none() {
-            return;
-        }
-        let ws = workspace();
-        let parent = workspace();
-        for name in ["a,b", "a:b", "a b", "a'b"] {
-            let dir = parent.path().join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(&dir, 5173);
-            assert!(
-                bubblewrap_invocation("sh", "true", &policy).is_none(),
-                "{name}"
-            );
-        }
-    }
-
-    /// macOS lets the app listen on its own port and nothing else.
+    /// An offered app may listen on its own loopback port and nothing else.
     #[test]
     fn the_seatbelt_profile_allows_only_the_ingress_port() {
         let ws = workspace();
-        let dir = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
+        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(5173);
         let profile = seatbelt_profile(&policy).expect("a profile with an ingress");
         let deny = profile.find("(deny network*)").unwrap();
         for rule in [
@@ -3428,287 +2173,24 @@ mod relay_tests {
         assert!(!plain.contains("network-bind"), "{plain}");
     }
 
-    /// The socket's directory is writable inside (the relay creates the
-    /// socket there), bound after the read-only carve-outs so none of them
-    /// can hide it.
     #[test]
-    fn the_ingress_dir_is_bound_writable_after_the_carve_outs() {
+    fn an_ingress_needs_a_port() {
         let ws = workspace();
-        let dir = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &policy) else {
-            return; // bwrap or socat not installed on this host
-        };
-        let canonical = dir.path().canonicalize().unwrap();
-        let canonical = canonical.to_str().unwrap();
-        let bind = args
-            .windows(3)
-            .position(|w| w[0] == "--bind" && w[1] == canonical && w[2] == canonical)
-            .expect("the ingress dir must be bound writable");
-        let last_carve_out = args.iter().rposition(|a| a == "--ro-bind-try").unwrap_or(0);
-        assert!(bind > last_carve_out, "{args:?}");
-        let script = args.last().unwrap();
-        assert!(script.contains("UNIX-LISTEN:"), "{script}");
-        assert!(script.ends_with("exec sh -c 'true'"), "{script}");
+        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(0);
+        let profile = seatbelt_profile(&policy).unwrap();
+        assert!(!profile.contains("network-bind"), "{profile}");
     }
 
-    /// An app, like every command, runs in its own process space that ends
-    /// with it.
+    /// The proxy variables point at the egress proxy's own loopback port.
     #[test]
-    fn an_app_gets_its_own_process_space() {
+    fn proxy_env_points_at_the_egress_port() {
         let ws = workspace();
-        let dir = workspace();
-        let app = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        let Some((_, args)) = bubblewrap_invocation("sh", "true", &app) else {
-            return; // bwrap or socat not installed on this host
-        };
-        let dashdash = args.iter().position(|a| a == "--").unwrap();
-        for flag in ["--unshare-pid", "--die-with-parent"] {
-            assert!(
-                args[..dashdash].iter().any(|a| a == flag),
-                "{flag}: {args:?}"
-            );
-        }
-        let Some((_, plain)) =
-            bubblewrap_invocation("sh", "true", &SandboxPolicy::for_workspace(ws.path()))
-        else {
-            return;
-        };
-        assert!(plain.iter().any(|a| a == "--unshare-pid"), "{plain:?}");
-        assert!(plain.iter().any(|a| a == "--die-with-parent"), "{plain:?}");
-    }
-
-    /// Every command runs in its own process space, whatever it is: a
-    /// shell command or a program, with or without a route out.
-    #[test]
-    fn every_command_gets_its_own_process_space() {
-        let ws = workspace();
-        let dir = workspace();
-        let sock = dir.path().join("egress.sock");
-        std::fs::write(&sock, b"").unwrap();
-        let plain = SandboxPolicy::for_workspace(ws.path());
-        let with_egress = SandboxPolicy::for_workspace(ws.path()).with_egress_socket(&sock);
-        let program_args = vec!["--x".to_string()];
-        let mut checked = 0;
-        for (name, policy) in [("plain", &plain), ("egress", &with_egress)] {
-            for invocation in [
-                bubblewrap_invocation("sh", "true", policy),
-                bubblewrap_invocation_for(
-                    Payload::Argv {
-                        program: "server",
-                        args: &program_args,
-                    },
-                    policy,
-                ),
-            ] {
-                // Egress needs socat on this host; what cannot be built is
-                // not run at all.
-                let Some((_, args)) = invocation else {
-                    continue;
-                };
-                let dashdash = args.iter().position(|a| a == "--").unwrap();
-                for flag in ["--unshare-pid", "--die-with-parent"] {
-                    assert_eq!(
-                        args[..dashdash].iter().filter(|a| *a == flag).count(),
-                        1,
-                        "{name}: {flag} once: {args:?}"
-                    );
-                }
-                checked += 1;
-            }
-        }
-        if bwrap_path().is_some() {
-            assert!(checked >= 2, "the plain shapes at least");
-        }
-    }
-
-    fn run_confined(command: &str) -> Option<std::process::Output> {
-        if availability().is_err() {
-            return None; // needs bubblewrap
-        }
-        let ws = workspace();
-        let (program, args) =
-            wrap_shell_command("sh", command, &SandboxPolicy::for_workspace(ws.path()))?;
-        let output = std::process::Command::new(program)
-            .args(args)
-            .current_dir(ws.path())
-            .output()
-            .unwrap();
-        Some(output)
-    }
-
-    /// What a command leaves behind — a `&` child, a `setsid` child — stops
-    /// when the command returns, instead of writing on unseen.
-    #[test]
-    // Process namespaces are Linux-only; Seatbelt cannot isolate them.
-    #[cfg(target_os = "linux")]
-    fn leftovers_stop_when_the_command_returns() {
-        if availability().is_err() {
-            return;
-        }
-        let markers = workspace();
-        let plain = markers.path().join("plain");
-        let detached = markers.path().join("detached");
-        let ws = workspace();
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_write_path(markers.path());
-        let command = format!(
-            "(while true; do date > {plain}; sleep 0.1; done) >/dev/null 2>&1 & \
-             setsid sh -c 'while true; do date > {detached}; sleep 0.1; done' >/dev/null 2>&1 & \
-             sleep 0.5; echo done",
-            plain = plain.display(),
-            detached = detached.display(),
-        );
-        let (program, args) = wrap_shell_command("sh", &command, &policy).unwrap();
-        let output = std::process::Command::new(program)
-            .args(args)
-            .current_dir(ws.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "done");
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let seen = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
-        let (plain_before, detached_before) = (seen(&plain), seen(&detached));
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        let still_running = (
-            seen(&plain) != plain_before,
-            seen(&detached) != detached_before,
-        );
-        // Clean up what the old behaviour leaves behind before judging.
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", &markers.path().display().to_string()])
-            .status();
-        assert_eq!(
-            still_running,
-            (false, false),
-            "(& child, setsid child) still running"
-        );
-    }
-
-    /// The sandbox sees its own processes only, not the host's.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn a_command_sees_only_its_own_processes() {
-        let Some(output) = run_confined("ls /proc | grep -c '^[0-9]'") else {
-            return;
-        };
-        let count: usize = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(count < 10, "{count} processes visible");
-    }
-
-    /// A command's exit code and output come through unchanged.
-    #[test]
-    fn exit_codes_and_output_are_unchanged() {
-        let Some(output) = run_confined("echo out; echo err >&2; exit 7") else {
-            return;
-        };
-        assert_eq!(output.status.code(), Some(7));
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), "err\n");
-    }
-
-    /// End to end: a child the app detaches (`setsid`) dies when the app is
-    /// stopped (its process group killed), instead of running on unseen.
-    #[test]
-    fn a_detached_child_dies_with_the_app() {
-        use std::os::unix::process::CommandExt;
-        if availability().is_err() || socat_path().is_none() {
-            return; // needs bubblewrap and socat (CI installs both)
-        }
-        let ws = workspace();
-        let dir = workspace();
-        let marker = ws.path().join("alive");
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), 5173);
-        let (program, args) = wrap_shell_command(
-            "sh",
-            "setsid sh -c 'while true; do date > alive; sleep 0.1; done' & exec sleep 1000",
-            &policy,
-        )
-        .expect("a sandbox with an ingress");
-        let child = std::process::Command::new(program)
-            .args(args)
-            .process_group(0)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut child = child;
-        for _ in 0..50 {
-            if marker.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        assert!(marker.exists(), "the detached child started");
-        // What stopping the app does: kill its process group.
-        // SAFETY: kill has no memory effects; the pid is our child's group.
-        unsafe { libc_kill(-(child.id() as i32), 9) };
-        let _ = child.wait();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let before = std::fs::metadata(&marker).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let after = std::fs::metadata(&marker).unwrap().modified().unwrap();
-        assert_eq!(before, after, "the detached child must be gone");
-    }
-
-    extern "C" {
-        #[link_name = "kill"]
-        fn libc_kill(pid: i32, signal: i32) -> i32;
-    }
-
-    /// End to end: a server in the sandbox answers through the socket, and
-    /// the host cannot reach its port directly.
-    #[test]
-    fn a_sandboxed_server_is_reachable_only_through_the_ingress_socket() {
-        use std::io::{Read, Write};
-        if availability().is_err() || socat_path().is_none() {
-            return; // needs bubblewrap and socat (CI installs both)
-        }
-        let ws = workspace();
-        std::fs::write(ws.path().join("index.html"), "hello from the sandbox").unwrap();
-        let dir = workspace();
-        let port = {
-            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            probe.local_addr().unwrap().port()
-        };
-        let policy = SandboxPolicy::for_workspace(ws.path()).with_ingress(dir.path(), port);
-        let socket = policy.ingress_socket().unwrap();
-        let (program, args) = wrap_shell_command(
-            "sh",
-            &format!("exec python3 -m http.server {port} --bind 127.0.0.1"),
-            &policy,
-        )
-        .expect("a sandbox with an ingress");
-        let mut child = std::process::Command::new(program)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut body = String::new();
-        for _ in 0..100 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&socket) else {
-                continue;
-            };
-            let _ = stream.write_all(b"GET /index.html HTTP/1.0\r\n\r\n");
-            body.clear();
-            let _ = stream.read_to_string(&mut body);
-            if body.contains("hello from the sandbox") {
-                break;
-            }
-        }
-        let direct = std::net::TcpStream::connect(("127.0.0.1", port));
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(body.contains("hello from the sandbox"), "{body}");
-        assert!(
-            direct.is_err(),
-            "the app's port must not be open on the host"
-        );
+        let policy = SandboxPolicy::for_workspace(ws.path()).with_egress_proxy(4321);
+        let env = egress_env(&policy);
+        assert_eq!(env.len(), 6);
+        assert!(env
+            .iter()
+            .all(|(_, value)| value == "http://127.0.0.1:4321"));
     }
 
     #[test]
@@ -3730,6 +2212,29 @@ mod relay_tests {
                 .iter()
                 .any(|(key, value)| { *key == name && *value == scratch.path() }));
         }
+    }
+
+    /// A command's exit code and output come through the sandbox unchanged.
+    #[test]
+    fn exit_codes_and_output_are_unchanged() {
+        if availability().is_err() {
+            return; // this host cannot confine processes
+        }
+        let ws = workspace();
+        let (program, args) = wrap_shell_command(
+            "sh",
+            "echo out; echo err >&2; exit 7",
+            &SandboxPolicy::for_workspace(ws.path()),
+        )
+        .unwrap();
+        let output = std::process::Command::new(program)
+            .args(args)
+            .current_dir(ws.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "err\n");
     }
 }
 

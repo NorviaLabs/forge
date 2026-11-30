@@ -1,6 +1,11 @@
 include!("src/commands_list.rs");
 
 fn main() {
+    assert_eq!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos"),
+        "Forge Desktop supports macOS only"
+    );
     // `generate_context!` reads these at compile time; tauri-build only
     // tracks tauri.conf.json, so rebuild when the others change too.
     println!("cargo:rerun-if-changed=tauri.self-test.patch.json");

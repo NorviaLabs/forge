@@ -38,17 +38,13 @@ machine, using your provider credentials. **Treat it the way you would treat a
 shell.**
 
 **The security boundary is the OS sandbox, not the agent's judgement and not
-the approval prompt.** Every shell command is confined at spawn — Seatbelt on
-macOS, bubblewrap on Linux and WSL2 — to filesystem access inside your
+the approval prompt.** Every shell command is confined at spawn by macOS Seatbelt to filesystem access inside your
 workspace, the per-session temp directory, a read-only Rust toolchain runtime,
 and only the command's resolved user-installed executables, with network
 access only through a host-filtering egress proxy. Cargo state and XDG client
 configuration are session-local; other home data remains outside the
-boundary. On Linux each command also runs in its own process space: it sees
-only its own processes, and whatever it starts — background jobs, detached
-children — is stopped when it ends, is cancelled, or when Forge exits. (macOS
-has no equivalent; there a command's process group is stopped, but a child
-that leaves the group can outlive it.)
+boundary. Forge stops the command’s process group; a child that leaves the
+group can outlive it.
 Forge does not attempt to classify a command as safe or dangerous before
 running it; that judgement is the thing we are trying not to depend on.
 
@@ -112,15 +108,8 @@ a debugging port another local process could attach to. Web pages are
 untrusted content like any other.
 
 **Web check keeps the app in the sandbox.** `app_start` runs the app confined
-like any command. Inside the sandbox a relay (socat) listens on a socket in a
-private directory and forwards to the app's port; Forge offers that socket to
-this machine on a random `127.0.0.1` port only while the app runs, and carries
-only connections made by your own user account. The socket's directory is a
-fresh private one that nothing the sandbox sees contains; Forge still opens the
-socket without following links, checks it is a socket of yours, and connects to
-exactly that file, so a swapped-in link to a host socket (Docker's, D-Bus)
-reaches nothing. Everything the app starts runs in its own process space and
-stops with it. **Open in your browser** loads the app — code from the repository
+like any command. Seatbelt allows the app to bind and accept connections on
+its configured loopback port only. **Open in your browser** loads the app — code from the repository
 and its packages — in your real browser, with your profile: treat it like
 running the dev server yourself. The checker browser is headless with a fresh
 profile, and reaches only the app's exact address: everything else, other
@@ -170,8 +159,8 @@ deny a pending request:
 - Approvals are journaled with `actor: remote:<device>`; pairing, revoking,
   prompts (never their text), stops, and refused tokens and pairing codes go
   to `remote/activity.jsonl`.
-- The remote folder is unreadable to sandboxed commands (a tmpfs over the home
-  tree on Linux, the `~/Library` deny on macOS).
+- The remote folder is unreadable to sandboxed commands under the `~/Library`
+  deny rule.
 
 Anyone who holds the device holds its access: revoke a lost device in
 Settings. On "Local network", anyone on that network can reach the port and
@@ -267,14 +256,3 @@ Out of scope:
 - On macOS, desktop control needs Screen Recording and Accessibility
   permission. Forge asks for both when you turn it on and refuses to act
   without them.
-- On Linux, keep `bubblewrap` and `socat` installed — without them Forge cannot
-  confine anything and drops to asking about every command.
-  bubblewrap also needs unprivileged user namespaces: Ubuntu 24.04 restricts
-  them through AppArmor by default (`kernel.apparmor_restrict_unprivileged_userns`),
-  and Forge then reports that the host refused to apply confinement.
-- Read the command in the approval prompt before accepting it.
-- For a session on an SSH host, keep "Ask before each command" on unless the
-  host is disposable, and give its account only the access the work needs.
-- Keep provider credentials in your user config or environment, not in a project
-  `forge.toml`.
-- Never commit `forge/credentials.toml` or `.forge/` session data.

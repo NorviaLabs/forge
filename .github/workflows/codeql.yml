@@ -34,10 +34,7 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
-
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
-        if: matrix.language == 'rust'
+          build-mode: none
 
       - name: Analyze
         uses: github/codeql-action/analyze@v3

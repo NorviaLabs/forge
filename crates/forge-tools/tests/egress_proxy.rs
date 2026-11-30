@@ -178,12 +178,9 @@ async fn refusal_does_not_require_the_destination_to_exist() {
 // ---------------------------------------------------------------------------
 // The Unix-socket bridge.
 //
-// A sandbox with --unshare-net has no loopback, so a TCP proxy is unreachable
-// from inside it. A Unix socket is a filesystem object rather than a network
-// one, so a bind-mounted socket still crosses that boundary — which is how a
-// confined process reaches exactly one destination without a userspace network
-// stack. The filtering must be identical on both transports, or the bridge
-// becomes the way around the allowlist.
+// The proxy also serves on a Unix socket, for clients told to send plain
+// requests there. The filtering must be identical on both transports, or the
+// socket becomes the way around the allowlist.
 // ---------------------------------------------------------------------------
 
 use tokio::net::UnixStream;

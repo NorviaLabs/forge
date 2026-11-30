@@ -82,6 +82,9 @@ enum Command {
     Models(models::ModelsCommand),
 }
 
+#[cfg(not(target_os = "macos"))]
+compile_error!("Forge supports macOS only");
+
 fn main() {
     // Internal helpers run before clap so they stay out of `--help`.
     let mut args = std::env::args_os().skip(1);
@@ -117,10 +120,6 @@ fn main() {
             std::process::exit(run_async(models::run(command)).code())
         }
         None => {
-            if !launch::display_available() {
-                eprintln!("No display available; the Forge desktop app needs a desktop session.");
-                std::process::exit(1);
-            }
             std::process::exit(launch::run(cli.path.as_deref()));
         }
     };

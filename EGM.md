@@ -21,9 +21,8 @@ This file is the EGM contract index. The human-maintained
 - crates: [./crates/EGM.md](./crates/EGM.md) - All workspace crates,
   grouped into application, agent runtime, workspace/policy services, and
   durability/shared types.
-- install: [./install/EGM.md](./install/EGM.md) - POSIX installer that
-  verifies SHA-256 and installs Linux sandbox dependencies, a WSL2-only
-  Windows stub, and the installer test harness.
+- install: [./install/EGM.md](./install/EGM.md) - macOS installer with
+  SHA-256 verification and platform selection tests.
 
 ## Global Invariants
 

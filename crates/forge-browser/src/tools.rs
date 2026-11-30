@@ -854,33 +854,6 @@ mod tests {
             .is_err());
     }
 
-    /// Turned off, or with no browser to start, the tools are unavailable;
-    /// turning the setting on makes them available without a new session.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn availability_follows_the_live_setting_and_the_machine() {
-        let dir = fake_browser_dir();
-        let manager = manager(false, &dir);
-        let tools = browser_tools(manager.clone());
-        let ctx = ToolContext::new(dir.path().to_path_buf());
-        assert!(!tools[0].is_available(&ctx));
-
-        manager.set_config(BrowserConfig {
-            enabled: true,
-            executable: None,
-            headless: true,
-        });
-        assert!(tools[0].is_available(&ctx));
-        assert_eq!(manager.found().unwrap().name, "Chromium");
-
-        manager.set_config(BrowserConfig {
-            enabled: true,
-            executable: Some("/nowhere/chrome".into()),
-            headless: true,
-        });
-        assert!(!tools[0].is_available(&ctx));
-    }
-
     #[test]
     fn arguments_are_checked_before_any_browser_starts() {
         let dir = fake_browser_dir();

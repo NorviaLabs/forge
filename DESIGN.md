@@ -175,7 +175,7 @@ Everything else stays quiet. Surfaces are flat and separated by 1px rules. One b
 
 Two things this must not be. It is not a chat app: no centred chat column with a conversation list and speech bubbles; a turn is a work-log block under a one-line header, and the agent's tool calls are joined rows, not messages. It is not an IDE: no activity bar, no editor-first frame; the conversation is the centre and the changes sit beside it.
 
-Dark is the default; a light theme ships with the same token names and the same roles. The app is a Tauri desktop window (Svelte webview) on macOS and Linux.
+Dark is the default; a light theme ships with the same token names and the same roles. The app is a Tauri desktop window (Svelte webview) on macOS.
 
 **Key Characteristics:**
 - Three columns under one 44px bar: sessions (280px), conversation (720px column, centred), changes (400px).

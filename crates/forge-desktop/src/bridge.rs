@@ -3551,9 +3551,8 @@ pub async fn computer_use_settings() -> Result<crate::computer_use::ComputerUseS
             browsers,
             forge_screen::session_support().and_then(|()| forge_screen::connect().map(drop)),
             crate::computer_use::web_check_support(
-                cfg!(any(target_os = "linux", target_os = "macos")),
+                cfg!(target_os = "macos"),
                 forge_tools::sandbox::availability().map_err(|unavailable| unavailable.reason()),
-                forge_tools::sandbox::ingress_supported(),
             ),
         ))
     })

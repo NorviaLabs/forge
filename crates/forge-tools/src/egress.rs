@@ -1,8 +1,7 @@
 //! Domain-filtered network egress for confined processes.
 //!
-//! Neither sandbox mechanism can express a domain rule. Seatbelt's
-//! `network-outbound` filters by IP, and bubblewrap's `--unshare-net` is
-//! all-or-nothing — so "allow crates.io, deny everything else" cannot be a
+//! The sandbox cannot express a domain rule: Seatbelt's `network-outbound`
+//! filters by IP, so "allow crates.io, deny everything else" cannot be a
 //! sandbox flag. It needs something that speaks the protocol. This is why
 //! Codex ships `network_proxy` as a separate feature rather than a sandbox
 //! setting.
@@ -1156,27 +1155,10 @@ impl EgressProxy {
 
     /// Additionally serve on a Unix socket at `path`.
     ///
-    /// This is what makes the proxy reachable from inside a sandbox that has
-    /// no network at all. `--unshare-net` removes the network namespace, so
-    /// loopback TCP is gone — but **a Unix socket is a filesystem object, not
-    /// a network one**, so a bind-mounted socket still crosses the boundary.
-    /// That is how a confined process can reach exactly one destination
-    /// without a userspace network stack, root, or slirp4netns.
+    /// For clients that are told to send plain requests here instead of doing
+    /// TLS themselves (`gh`): the gateway does the TLS. The Seatbelt profile
+    /// names this socket exactly and refuses every other `AF_UNIX` connect.
     ///
-    /// Both Claude Code and Codex do this: Claude Code shells out to `socat`
-    /// as the relay, Codex bridges TCP→UDS→TCP in-process. Bridging in-process
-    /// is better here — forge is already a Rust binary, and it avoids making
-    /// `socat` a dependency users must install.
-    ///
-    /// **The socket alone is not the boundary.** A process that can create its
-    /// own `AF_UNIX` sockets can reach anything else bind-mounted in, and forge
-    /// does not stop it opening one. Codex blocks that with seccomp once its
-    /// bridge is live; forge cannot copy that directly, because the relay runs
-    /// *inside* the sandbox and needs the same syscall a filter would remove.
-    /// The sandbox's filesystem rules are therefore what limit which sockets
-    /// are reachable — asserted by
-    /// `a_confined_command_reaches_workspace_sockets_but_not_host_sockets`.
-    /// See `SandboxPolicy::with_egress_socket` for the full reasoning.
     pub async fn serve_on_unix_socket(
         &mut self,
         path: impl AsRef<Path>,
@@ -1221,16 +1203,8 @@ impl EgressProxy {
     ///
     /// Pointing a process at this address is *not* enforcement on its own — a
     /// process free to open sockets can ignore `HTTPS_PROXY` and connect
-    /// directly. The sandbox has to be the thing that makes this the only
-    /// reachable destination, and how varies by platform:
-    ///
-    /// * **macOS** — Seatbelt can deny all outbound except this port, so the
-    ///   routing is enforced.
-    /// * **Linux** — `--unshare-net` denies loopback too, so the proxy is
-    ///   unreachable; permitting only it needs a userspace network
-    ///   (slirp4netns/pasta) rather than a bwrap flag. Until that exists,
-    ///   pointing at the proxy on Linux is a convention, not a boundary, and
-    ///   must not be described as one.
+    /// directly. The sandbox is what makes this the only reachable
+    /// destination: Seatbelt denies all outbound except this port.
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -1289,14 +1263,9 @@ impl EgressInvocation {
         let sequence = NEXT_INVOCATION_SOCKET.fetch_add(1, Ordering::Relaxed);
         let socket_path =
             std::path::Path::new("/tmp").join(format!("f{}-{sequence}.sock", std::process::id()));
-        // The Linux sandbox routes everything through the socket. On macOS
-        // it is for clients that send plain requests to it instead of doing
-        // TLS themselves; failing to bind it only loses that.
-        if cfg!(target_os = "linux") {
-            proxy.serve_on_unix_socket_inner(&socket_path).await?;
-        } else {
-            let _ = proxy.serve_on_unix_socket_inner(&socket_path).await;
-        }
+        // The socket is for clients that send plain requests to it instead
+        // of doing TLS themselves; failing to bind it only loses that.
+        let _ = proxy.serve_on_unix_socket_inner(&socket_path).await;
         let grant = crate::sandbox::EgressGrant {
             proxy_port: proxy.addr().port(),
             socket_path,

@@ -47,10 +47,9 @@ pub struct ShellSpawnRequest<'a> {
     /// Credential env names from the session's loaded profiles, stripped in
     /// addition to the built-in vendor aliases and `FORGE_*_API_KEY`.
     pub credential_env_names: &'a [String],
-    /// A server the command runs, offered to the host: the directory its
-    /// socket goes in and its port (see `SandboxPolicy::with_ingress`).
-    /// Confined only.
-    pub ingress: Option<(&'a Path, u16)>,
+    /// The loopback port of a server the command runs, offered to the host
+    /// (see `SandboxPolicy::with_ingress`). Confined only.
+    pub ingress: Option<u16>,
 }
 
 /// The spawn decisions for one shell command.
@@ -144,21 +143,12 @@ impl ShellSpawnSpec {
                 });
             }
         }
-        if ingress.is_some() {
-            if !requested_confined {
-                return Err(ToolError::Execution(
-                    "an app is offered to the host only from inside the sandbox; it cannot \
-                     run unconfined"
-                        .into(),
-                ));
-            }
-            if cfg!(target_os = "linux") && !crate::sandbox::relay_available() {
-                return Err(ToolError::Execution(
-                    "starting the app needs socat, which relays it out of the sandbox; \
-                     install socat (for example `apt install socat`)"
-                        .into(),
-                ));
-            }
+        if ingress.is_some() && !requested_confined {
+            return Err(ToolError::Execution(
+                "an app is offered to the host only from inside the sandbox; it cannot \
+                 run unconfined"
+                    .into(),
+            ));
         }
         let mut egress_invocation = if requested_confined {
             EgressInvocation::start_labeled(egress, egress_label)
@@ -205,21 +195,9 @@ impl ShellSpawnSpec {
             .with_egress(command_egress)
             .with_git_open();
         // The git proxy and the SSH and signing brokers run Forge's own
-        // binary inside the sandbox; on Linux it is masked when installed
-        // under `/home`.
+        // binary inside the sandbox.
         if let Ok(exe) = crate::git_network::helper_exe() {
             policy = policy.with_executable(exe);
-        }
-        // A remote that is another repository on this disk is read through
-        // the file system, not the network. On Linux it is masked when it
-        // lives under `/home`, as Forge's own git already accounts for.
-        // (macOS reads everything outside a deny-list, so this is Linux only.)
-        if cfg!(target_os = "linux") {
-            for remote in forge_sandbox::git::local_remote_repositories(workspace_root) {
-                if let Ok(next) = policy.clone().with_read_path(&remote) {
-                    policy = next;
-                }
-            }
         }
         // Directories the user let sandboxed commands write (D8).
         for dir in crate::write_grants::write_grants_for(workspace_root) {
@@ -228,8 +206,8 @@ impl ShellSpawnSpec {
         if let Some(session_tmp) = session_tmp {
             policy = policy.with_session_tmp(session_tmp);
         }
-        if let Some((dir, port)) = ingress {
-            policy = policy.with_ingress(dir, port);
+        if let Some(port) = ingress {
+            policy = policy.with_ingress(port);
         }
         if let Some((broker, _)) = &ssh_broker {
             policy = policy.with_loopback_port(broker.addr().port());
@@ -275,8 +253,7 @@ impl ShellSpawnSpec {
         // re-export credentials after the explicit removals below.
         let mut env_remove = crate::builtins::provider_credential_env_names(credential_env_names);
         let mut env_set: Vec<(String, OsString)> = crate::sandbox::shell_env(&policy);
-        // The proxy env points at the in-sandbox relay (Linux) or the filtered
-        // host proxy (macOS). An approved unconfined retry is supposed to use
+        // The proxy env points at the filtered host proxy. An approved unconfined retry is supposed to use
         // the real network — HTTPS clients fail if we leave them talking to a
         // proxy that is either not listening or still deny-all.
         if confined {
@@ -488,9 +465,8 @@ mod tests {
     async fn an_ingress_is_refused_unconfined() {
         let workspace = tempfile::tempdir().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tempfile::tempdir().unwrap();
         let request = ShellSpawnRequest {
-            ingress: Some((dir.path(), 5173)),
+            ingress: Some(5173),
             ..request(ShellSpawnMode::Run, workspace.path(), tmp.path(), false)
         };
         let Err(ToolError::Execution(message)) = ShellSpawnSpec::build(request).await else {
@@ -499,35 +475,25 @@ mod tests {
         assert!(message.contains("sandbox"), "{message}");
     }
 
-    /// The ingress reaches the sandbox policy: the relay listens in the
-    /// directory. Without socat the spawn is refused and says why.
+    /// The ingress reaches the sandbox policy: the profile lets the app bind
+    /// its own port.
     #[tokio::test]
-    // The ingress relay is Linux-only (`SandboxPolicy::with_ingress`).
-    #[cfg(target_os = "linux")]
     async fn an_ingress_reaches_the_sandbox() {
         if crate::sandbox::availability().is_err() {
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tempfile::tempdir().unwrap();
         let request = ShellSpawnRequest {
-            ingress: Some((dir.path(), 5173)),
+            ingress: Some(5173),
             ..request(ShellSpawnMode::Run, workspace.path(), tmp.path(), true)
         };
-        match ShellSpawnSpec::build(request).await {
-            Ok(spec) => {
-                assert!(crate::sandbox::relay_available());
-                let script = spec.args().last().unwrap();
-                assert!(script.contains("UNIX-LISTEN:"), "{script}");
-                assert!(script.contains("TCP:127.0.0.1:5173"), "{script}");
-            }
-            Err(ToolError::Execution(message)) => {
-                assert!(!crate::sandbox::relay_available());
-                assert!(message.contains("socat"), "{message}");
-            }
-            Err(other) => panic!("unexpected: {other:?}"),
-        }
+        let spec = ShellSpawnSpec::build(request).await.unwrap();
+        let profile = &spec.args()[1];
+        assert!(
+            profile.contains(r#"(allow network-bind (local ip "localhost:5173"))"#),
+            "{profile}"
+        );
     }
 
     #[tokio::test]
@@ -580,10 +546,6 @@ mod tests {
     /// With a live session grant every confined mode starts its own gateway
     /// labelled with the tool call id, and the proxy env points at it.
     #[tokio::test]
-    #[cfg_attr(
-        target_os = "linux",
-        ignore = "Linux has no relay from the sandbox to host-loopback brokers and gateways yet"
-    )]
     async fn a_confined_spawn_gets_a_gateway_labelled_with_the_call_id() {
         if crate::sandbox::availability().is_err() {
             return;

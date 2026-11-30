@@ -187,10 +187,8 @@ installed Chromium-family browser, starts it per session with a fresh profile
 and `--remote-debugging-pipe`, routes its traffic through a labelled endpoint
 of the session's egress gateway, and exposes the `browser_*` tools (a page is
 read by `snapshot.js` in an isolated world). `forge-screen` puts the platform
-behind one `ScreenBackend` trait (Linux X11 via `x11rb`: core-protocol capture, XTEST
-input, RandR, X-Resource owner pids; macOS CoreGraphics: `CGDisplay` capture,
-`CGEvent` input, `CGWindowList` owner pids and the Accessibility API for the
-focused window, behind Screen Recording and Accessibility permission) and
+behind `ScreenBackend`. The macOS implementation uses CoreGraphics and
+Accessibility, with Screen Recording and Accessibility permission. It
 exposes the
 `desktop_*` tools with the screen lease, takeover detection and the
 Forge-window guard. A tool that needs the user's say-so returns
@@ -203,13 +201,8 @@ saved settings live; `forge-config` owns the user-only `[browser]`/`[desktop]`
 sections.
 
 Web check spans them as well. `forge-sandbox`'s `SandboxPolicy::with_ingress`
-binds a private directory into the sandbox and starts a socat relay there
-(`UNIX-LISTEN` on `app.sock` → the app's loopback port) before the command on
-Linux; on macOS the Seatbelt profile allows the app to bind and accept on its
-own loopback port. The host reaches it through that relay (Linux) or directly
-(macOS).
-`forge-tools` owns the host side: `ingress::IngressRelay` (a random
-`127.0.0.1` port joined to that socket, opened without following links) and
+allows the app to bind and accept on its configured loopback port.
+`forge-tools` owns the HTTP readiness probe and
 `web_app` (the `AppRunner` that spawns the app confined, its bounded log, and
 the per-session `WebAppSlot` the tools share). `forge-core` intercepts
 `app_start`/`app_stop` like `background_run`: the app is a background task of

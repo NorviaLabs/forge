@@ -46,9 +46,7 @@ pub struct WebCheckOptions {
     pub extra_args: Vec<String>,
     /// `PATH` to look for a browser on; the process's when `None`.
     pub path_var: Option<OsString>,
-    /// Offer the tools only where the sandbox can offer an app out (socat
-    /// on Linux; the app's own loopback port on macOS). Tests that bring
-    /// their own app turn it off.
+    /// Require sandboxed app ingress. Tests that bring their own app turn it off.
     pub require_relay: bool,
     /// How long a checker browser may sit unused before it is closed (the
     /// next check starts another).
@@ -148,7 +146,7 @@ impl WebCheckManager {
     /// On, on a platform that can run it, with a browser to start.
     pub fn is_available(&self) -> bool {
         lock(&self.settings).0.enabled
-            && cfg!(any(target_os = "linux", target_os = "macos"))
+            && cfg!(target_os = "macos")
             && (!self.options.require_relay || forge_tools::sandbox::ingress_supported())
             && self.found().is_ok()
     }

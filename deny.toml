@@ -10,10 +10,8 @@
 # This matters: without it, `cargo deny` reads every entry in Cargo.lock,
 # including crates pulled in only by feature combinations we never enable.
 targets = [
-    "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
-    "x86_64-pc-windows-msvc",
 ]
 all-features = false
 
@@ -38,13 +36,6 @@ ignore = [
     # vulnerability. Revisit by replacing `serde_yaml` with a maintained YAML
     # parser.
     { id = "RUSTSEC-2024-0449", reason = "unmaintained only; via serde_yaml for skill frontmatter parsing, no known vulnerability" },
-
-    # RUSTSEC-2024-0370 — `proc-macro-error` is unmaintained.
-    #
-    # Build-time only, through the gtk-rs 0.18 macros (`glib-macros`,
-    # `gtk3-macros`) that Tauri uses on Linux. Not a vulnerability, and no
-    # release of the chain drops it. Revisit when Tauri moves to a newer gtk-rs.
-    { id = "RUSTSEC-2024-0370", reason = "unmaintained only; build-time proc macro via Tauri's gtk-rs 0.18 on Linux, no fixed release" },
 
     # RUSTSEC-2026-0543 — `chrono` is unmaintained.
     #

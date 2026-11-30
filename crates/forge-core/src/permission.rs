@@ -108,31 +108,14 @@ pub async fn start_egress_with_shared(
 ) -> Option<EgressRuntime> {
     use forge_tools::egress::EgressProxy;
 
-    // The socket lives outside the workspace: inside it, the agent could
-    // delete or replace the thing carrying its own traffic, and `.forge` is
-    // read-only in the sandbox anyway. Only Linux routes through it (its
-    // network namespace has no loopback route to the host); on macOS the
-    // sandbox reaches the loopback port, and binding a socket there only
-    // added a way to fail: the per-user temp path can exceed the 104-byte
-    // limit on a socket address.
+    // The session's own endpoint is the loopback port the sandbox reaches.
+    // No socket is bound for it: the per-user temp path can exceed the
+    // 104-byte limit on a socket address, and nothing confined needs one at
+    // this level (each shell call's own endpoint serves its socket). The path
+    // stays outside the workspace, where the agent could replace it.
     let socket_path = std::env::temp_dir().join(format!("forge-egress-{session_id}.sock"));
     let proxy = match EgressProxy::start_with_shared(shared.clone()).await {
-        Ok(mut proxy) => {
-            let socket = if cfg!(target_os = "linux") {
-                proxy
-                    .serve_on_unix_socket(&socket_path, forge_tools::egress::EgressPolicy::new())
-                    .await
-            } else {
-                Ok(())
-            };
-            match socket {
-                Ok(()) => Some(proxy),
-                Err(error) => {
-                    tracing::warn!(%error, "egress socket could not be bound");
-                    None
-                }
-            }
-        }
+        Ok(proxy) => Some(proxy),
         Err(error) => {
             tracing::warn!(%error, "egress proxy could not start");
             None
@@ -183,12 +166,6 @@ mod egress_runtime_tests {
         };
         let grant = runtime.grant();
         assert!(grant.proxy_port > 0, "the port must be real");
-        if cfg!(target_os = "linux") {
-            assert!(
-                grant.socket_path.exists(),
-                "the socket must exist while the session holds the proxy"
-            );
-        }
         assert!(
             tokio::net::TcpStream::connect(("127.0.0.1", grant.proxy_port))
                 .await
@@ -258,25 +235,6 @@ mod egress_runtime_tests {
             runtime.drain_events().is_empty(),
             "draining empties the log"
         );
-    }
-
-    /// Dropping the session must not leave a socket behind for the next one to
-    /// collide with. Only Linux binds one.
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn dropping_the_runtime_removes_the_socket() {
-        let Some(runtime) = start_egress(
-            uuid::Uuid::new_v4(),
-            forge_tools::egress::EgressPolicy::new(),
-        )
-        .await
-        else {
-            return;
-        };
-        let path = runtime.grant().socket_path.clone();
-        assert!(path.exists());
-        drop(runtime);
-        assert!(!path.exists(), "a stale socket would break the next bind");
     }
 
     /// A proxy started with the default (empty) policy must refuse the
@@ -595,7 +553,6 @@ mod session_egress_tests {
             return;
         };
         assert!(runtime.grant().proxy_port > 0);
-        assert!(cfg!(not(target_os = "linux")) || runtime.grant().socket_path.exists());
     }
 
     /// The grant has to actually reach the command. Everything upstream can be

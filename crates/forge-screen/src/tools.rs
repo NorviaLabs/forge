@@ -1063,14 +1063,14 @@ mod tests {
         assert!(rig.tools[0].is_available(&ctx));
 
         let lock = tempfile::tempdir().unwrap();
-        let wayland = Desktop::new(
+        let unpermitted = Desktop::new(
             DesktopConfig { enabled: true },
             ScreenController::new(lock.path().join("l")),
-            Box::new(|| Err(Unsupported::Wayland)),
+            Box::new(|| Err(Unsupported::ScreenRecording)),
             FORGE_PID,
         );
-        assert!(!wayland.is_available());
-        assert_eq!(wayland.support(), Err(Unsupported::Wayland));
+        assert!(!unpermitted.is_available());
+        assert_eq!(unpermitted.support(), Err(Unsupported::ScreenRecording));
     }
 
     #[tokio::test]

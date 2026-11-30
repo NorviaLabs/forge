@@ -23,8 +23,7 @@ members = [
     # Computer use: browser control and desktop control.
     "crates/forge-browser",
     "crates/forge-screen",
-    # The Tauri desktop app, the product. On Linux it needs WebKitGTK and GTK
-    # development packages (see .github/workflows/ci.yml).
+    # The macOS desktop app.
     "crates/forge-desktop",
 ]
 

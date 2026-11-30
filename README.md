@@ -56,42 +56,23 @@ sessions, and resume durable state after an interruption.
 
 ### Install a prebuilt release
 
-On macOS or Linux:
+Forge runs on Apple Silicon and Intel Macs only. Linux and Windows, including
+WSL2, are unsupported both locally and as SSH execution targets.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://raw.githubusercontent.com/NorviaLabs/forge/main/install/forge-installer.sh | sh
 ```
 
-On Windows PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/NorviaLabs/forge/main/install/forge-installer.ps1 | iex
-```
-
-The installers select the current release for your platform and verify its
+The installer selects the current release for your platform and verify its
 SHA-256 checksum before installing. To install a specific release, set
 `FORGE_VERSION`, for example `v0.1.0-beta.8`.
-
-On Linux the installer also installs the sandbox's dependencies —
-`bubblewrap` and `socat` — if they are not already present, prompting once
-for `sudo`. It supports apt, dnf, yum, pacman, zypper, and apk. If that fails
-it says so and continues: forge still runs, but without a sandbox it must ask
-before every command. Set `FORGE_SKIP_DEPS=1` to manage them yourself.
-
-macOS needs nothing extra; its sandbox is built into the OS.
-
-Windows runs forge under WSL2, where it uses the Linux sandbox. There is no
-native Windows build — the PowerShell installer detects WSL2 and points you
-at the Linux installer inside it. The sandbox suite runs against WSL2 in CI.
 
 ### Build from source
 
 You need Git and Rust 1.97.1 or newer.
 
-You also need Node.js and pnpm (through Corepack) for the desktop UI, and on
-Linux the WebKitGTK and GTK development packages
-(`libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev` on Debian and Ubuntu).
+You also need Node.js and pnpm (through Corepack) for the desktop UI.
 
 ```sh
 git clone https://github.com/NorviaLabs/forge.git
@@ -531,10 +512,6 @@ Inside the sandbox a command can:
   the Forge process, and commits and tags are signed by a broker with your
   own git signing setup.
 
-  On Linux the brokers and the per-command gateway are not yet reachable
-  from inside the sandbox, so confined git over SSH, `git://` or the
-  gateway, and commit signing, do not work there yet.
-
 When a command is refused something outside that boundary, the card offers,
 most narrow first:
 
@@ -638,9 +615,8 @@ Depending on configuration, the agent can use tools for:
 
 Tool arguments are validated before execution, and shell commands are confined
 by the OS sandbox rather than judged for danger beforehand. Forge does not
-treat model output as trusted input. On Linux nothing a command starts outlives
-it: background processes stop when the command returns (long-running work goes
-through `background_run`, or `app_start` for a web app).
+treat model output as trusted input. Use `background_run` for long-running
+commands or `app_start` for a web app.
 
 ## Browser and desktop control
 
@@ -653,7 +629,7 @@ in **Settings → Computer use**, or in your user config (a project's
 # <user config dir>/forge/config.toml
 [browser]
 enabled = true
-executable = "/usr/bin/chromium"   # optional: detected when unset
+executable = "/Applications/Chromium.app/Contents/MacOS/Chromium"   # optional: detected when unset
 headless = false                   # true: no window
 
 [desktop]
@@ -688,8 +664,7 @@ follows new tabs and dismisses dialogs.
 **Desktop control** (`desktop_screenshot`, `desktop_click`, `desktop_move`,
 `desktop_scroll`, `desktop_type`, `desktop_key`) lets the agent see your
 primary display and use your mouse and keyboard. It needs a model that can see
-images, and it works on Linux with X11 and on macOS. On Linux a Wayland
-session is reported as unsupported. On macOS Forge needs **Screen Recording**
+images. Forge needs **Screen Recording**
 and **Accessibility** permission: turning desktop control on in Settings shows
 both system prompts, and System Settings → Privacy & Security lists them if the
 prompt was dismissed.
@@ -717,8 +692,7 @@ capability. Unattended runs (`forge bench --approve-all`) refuse both consents.
 ## Web check
 
 After changing a web UI, the agent can run the app and prove its pages work.
-Web check is **on by default** where it can run — Linux and macOS — and needs
-a Chrome-family browser (`socat` too on Linux); turn it off in **Settings →
+Web check is **on by default** and needs a Chrome-family browser; turn it off in **Settings →
 Computer use** or in your user config:
 
 ```toml
@@ -729,10 +703,7 @@ enabled = false
 
 - **`app_start`** `{command, port}` starts the app **in the sandbox**, like any
   command (same network permissions, same approval rules as `bash`), and
-  waits until it answers on `port`. On Linux Forge offers it to this machine
-  on a random `127.0.0.1` port while it runs; on macOS the app listens on its
-  own `127.0.0.1` port, the only one the sandbox allows. Either way the app
-  itself stays sandboxed, and it must listen on `127.0.0.1` rather than
+  waits until it answers on `port`. The app stays sandboxed and must listen on `127.0.0.1` rather than
   `0.0.0.0`. If it exits or never answers, the agent gets its last output
   lines, and a hint when the output names another port. The app shows in **Activity** with **Stop**
   and **Open in your browser** (also in the command palette); one app runs at
@@ -863,7 +834,7 @@ over one connection per session.
 
 - **Forge checks the host before the session exists.** The host must be
   reachable without prompting (keys or agent; connect once in a terminal to
-  accept its host key), Linux or macOS with `bash`, `realpath` and `mktemp`,
+  accept its host key), macOS with `bash`, `realpath` and `mktemp`,
   and the folder must exist. Whatever is wrong is the dialog's error.
 - **Commands run outside Forge's sandbox**, with the host's network and
   credentials. **Ask before each command** is on by default: every command and

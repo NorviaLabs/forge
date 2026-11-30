@@ -13,13 +13,12 @@ assembly is delegated to `forge-session`; there is no terminal UI.
 - `struct Cli` (clap `Parser`): optional positional `PATH` (folder for the desktop app) and optional `Command`.
 - `enum Command::Bench(BenchArgs)`; `BenchArgs { workspace, journal, model, effort ("max"), approve_all }`; `--model` must be `<provider>/<model>`.
 - `enum ExitCode { Success = 0, Failed = 1 }` (private; the process contract).
-- `fn main()` — intercepts `forge_tools::egress_connect::SUBCOMMAND` before clap; without `bench`, checks `launch::display_available()` and exits with `launch::run(PATH)`; with `bench`, installs `tracing_subscriber` (env filter, stderr, no ANSI), builds a multi-thread Tokio runtime, runs `run_bench`, then `runtime.shutdown_timeout(0)` and `std::process::exit`.
+- `fn main()` — intercepts `forge_tools::egress_connect::SUBCOMMAND` before clap; without `bench`, exits with `launch::run(PATH)`; with `bench`, installs `tracing_subscriber` (env filter, stderr, no ANSI), builds a multi-thread Tokio runtime, runs `run_bench`, then `runtime.shutdown_timeout(0)` and `std::process::exit`.
 - `async fn run_bench(BenchArgs) -> anyhow::Result<ExitCode>`, `fn resolve_profile_id(model: &str) -> anyhow::Result<String>`.
 
 `launch.rs`:
 
 - `pub fn run(workspace: Option<&Path>) -> i32`: starts `forge-desktop` (with `workspace` as its argument when given) and returns its exit code.
-- `pub fn display_available() -> bool`: on Linux, either `DISPLAY` or `WAYLAND_DISPLAY` must be set.
 - Discovery order: `FORGE_DESKTOP_BIN`, the directory containing the running `forge`, `Forge.app` in `~/Applications` then `/Applications` (macOS), then `PATH`. A missing app prints the installer command.
 
 The `__egress-connect` helper lives in `forge_tools::egress_connect` (shared with the desktop app, which git's routing also invokes); `main` only dispatches to it.

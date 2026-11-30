@@ -8,8 +8,7 @@ a webview over Tauri IPC. It opens no network listener.
 This crate is a member of the root workspace, so a plain `cargo build` builds
 it. `build.rs` builds the web UI (`ui/`, Vite) whenever its sources change,
 installing `ui/node_modules` with `pnpm install --frozen-lockfile` when absent;
-`FORGE_SKIP_UI_BUILD=1` uses a prebuilt `ui/dist` instead. On Linux the
-workspace build needs the WebKitGTK/GTK development packages. The built-in
+`FORGE_SKIP_UI_BUILD=1` uses a prebuilt `ui/dist` instead. The built-in
 themes are `themes/forge-dark.toml` and `themes/forge-light.toml`.
 
 ## Layout

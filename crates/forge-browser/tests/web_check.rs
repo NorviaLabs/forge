@@ -1,6 +1,5 @@
 //! Web check end to end: a real headless browser checks pages of a fixture
-//! app that is served on a Unix socket behind the real ingress relay, the
-//! way a sandboxed app is reached.
+//! app served on a loopback port, the way a sandboxed app is reached.
 //!
 //! Needs a browser (`FORGE_TEST_CHROMIUM` or one on `PATH`); without one the
 //! tests say they were skipped, unless `FORGE_REQUIRE_COMPUTER_TESTS=1`.

@@ -27,21 +27,6 @@ pub fn run(workspace: Option<&Path>) -> i32 {
     }
 }
 
-/// The GUI needs a desktop session. Linux is the only platform where the
-/// session can be absent while the CLI still runs.
-pub fn display_available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
-    }
-}
-
 fn binary() -> Option<PathBuf> {
     if let Some(path) = env::var_os("FORGE_DESKTOP_BIN") {
         let path = PathBuf::from(path);
@@ -66,12 +51,7 @@ fn binary() -> Option<PathBuf> {
 }
 
 fn in_directory(directory: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "forge-desktop.exe"
-    } else {
-        "forge-desktop"
-    };
-    let candidate = directory.join(name);
+    let candidate = directory.join("forge-desktop");
     candidate.is_file().then_some(candidate)
 }
 
@@ -101,13 +81,9 @@ mod tests {
     #[test]
     fn a_desktop_binary_in_a_directory_is_found() {
         let dir = tempdir("found");
-        let name = if cfg!(windows) {
-            "forge-desktop.exe"
-        } else {
-            "forge-desktop"
-        };
-        std::fs::write(dir.join(name), "").unwrap();
-        assert_eq!(in_directory(&dir), Some(dir.join(name)));
+        let binary = dir.join("forge-desktop");
+        std::fs::write(&binary, "").unwrap();
+        assert_eq!(in_directory(&dir), Some(binary));
         std::fs::remove_dir_all(dir).ok();
     }
 

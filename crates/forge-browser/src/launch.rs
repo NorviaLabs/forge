@@ -211,12 +211,7 @@ impl Drop for BrowserProcess {
 /// A close-on-exec pipe: `(read, write)`.
 fn pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];
-    // Atomically close-on-exec where the platform can, so a command another
-    // thread spawns at the same moment never inherits the browser's pipe.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: `fds` has room for the two descriptors pipe2 writes.
-    let created = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    // macOS has no `pipe2`, so close-on-exec is set right after creation.
     // SAFETY: `fds` has room for the two descriptors pipe writes.
     let created = unsafe { libc::pipe(fds.as_mut_ptr()) };
     if created < 0 {
@@ -229,7 +224,6 @@ fn pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
             std::os::fd::OwnedFd::from_raw_fd(fds[1]),
         )
     };
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     for fd in fds {
         // SAFETY: fd is a valid descriptor owned by `ends`.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
@@ -245,7 +239,7 @@ mod tests {
 
     fn options() -> LaunchOptions {
         LaunchOptions {
-            executable: "/usr/bin/chromium".into(),
+            executable: "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
             profile_dir: "/tmp/forge-browser-profile".into(),
             proxy: Some("127.0.0.1:40123".parse().unwrap()),
             direct_origin: None,

@@ -158,9 +158,8 @@ async fn spawn_retrying_text_file_busy(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             // A server must not outlive the client that owns it. For a
-            // sandboxed server the direct child is `sandbox-exec` (which
-            // execs the server in place) or `bwrap` (run with
-            // `--die-with-parent`), so the kill reaches the server either way.
+            // sandboxed server the direct child is `sandbox-exec`, which execs
+            // the server in place, so the kill reaches the server.
             .kill_on_drop(true);
         // Its own process group, so the client's drop can kill everything
         // the server forked (`npx` → `node`, a shell → its children), not
@@ -328,7 +327,7 @@ async fn sandboxed_launch(
         sandbox::wrap_command(&cfg.command, &cfg.args, &policy).ok_or_else(|| {
             McpError::Sandbox(
                 "`sandbox = true` but the sandbox profile could not be built for this server \
-             (unresolvable workspace, or the egress relay `socat` is missing on Linux); \
+             (unresolvable workspace, or no sandbox on this host); \
              refusing to start the server unconfined"
                     .into(),
             )
@@ -2532,104 +2531,6 @@ done
             ..Default::default()
         };
         assert!(server_install_dirs(&bare, workspace.path()).is_empty());
-    }
-
-    #[cfg(unix)]
-    #[cfg(target_os = "linux")]
-    fn process_alive(pid: &str) -> bool {
-        std::process::Command::new("/bin/kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-
-    /// Wait up to 5s for `pid` to go away. A killed process whose parent
-    /// died is briefly a zombie until init reaps it, hence the polling.
-    #[cfg(unix)]
-    #[cfg(target_os = "linux")]
-    async fn process_gone(pid: &str) -> bool {
-        for _ in 0..100 {
-            if !process_alive(pid) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
-    }
-
-    /// The host pid of the `/bin/sleep {seconds}` process, found by its
-    /// command line. A sandboxed server runs in its own process space, so
-    /// the pid it sees (`$!`) is not the host's.
-    #[cfg(target_os = "linux")]
-    async fn host_pid_of_sleep(seconds: &str) -> Option<String> {
-        let wanted = format!("/bin/sleep\0{seconds}\0");
-        for _ in 0..100 {
-            for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.chars().all(|c| c.is_ascii_digit()) {
-                    continue;
-                }
-                if std::fs::read(entry.path().join("cmdline"))
-                    .is_ok_and(|cmdline| cmdline == wanted.as_bytes())
-                {
-                    return Some(name);
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        None
-    }
-
-    /// A grandchild the server forked is killed with the server when the
-    /// client is dropped — sandboxed or not.
-    #[tokio::test]
-    // Finds the grandchild by scanning /proc (Linux).
-    #[cfg(target_os = "linux")]
-    async fn dropping_the_client_kills_the_servers_grandchildren() {
-        for sandboxed in [false, true] {
-            if sandboxed && forge_tools::sandbox::availability().is_err() {
-                continue;
-            }
-            let workspace = tempfile::tempdir().unwrap();
-            // A duration no other process uses, to find it on the host.
-            let seconds = format!("{}{}", 300_000 + std::process::id(), u8::from(sandboxed));
-            let probe = write_probe(
-                workspace.path(),
-                &format!("/bin/sleep {seconds} >/dev/null 2>&1 &\necho started\n"),
-            );
-            let server = fixture_server_running();
-            let mut cfg = fixture_cfg(&server);
-            cfg.args = vec![probe];
-            cfg.sandbox = sandboxed;
-
-            let client = McpStdioClient::spawn_with_workspace(
-                &cfg,
-                Some(workspace.path()),
-                &deny_all_egress(),
-            )
-            .await
-            .unwrap();
-            let report = client
-                .call_tool_attributed("probe", json!({}), None)
-                .await
-                .result
-                .unwrap()
-                .content;
-            assert!(report.contains("started"), "{report}");
-            let pid = host_pid_of_sleep(&seconds).await.unwrap_or_else(|| {
-                panic!("no grandchild `sleep {seconds}` found (sandboxed={sandboxed})")
-            });
-            assert!(
-                process_alive(&pid),
-                "grandchild {pid} should be running before the drop"
-            );
-            drop(client);
-            assert!(
-                process_gone(&pid).await,
-                "grandchild {pid} survived the client (sandboxed={sandboxed})"
-            );
-        }
     }
 
     #[tokio::test]

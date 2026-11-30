@@ -1,8 +1,8 @@
 //! `app_start` / `app_stop` through real sessions: the app runs as a
-//! background task, answers through the real host relay, is stopped on
-//! purpose or fails on its own, and `web_check` results are verification
-//! signals. A fake runner stands in for the sandbox (which needs socat);
-//! it serves on the same socket the sandbox's relay would create.
+//! background task, answers on its loopback port, is stopped on purpose or
+//! fails on its own, and `web_check` results are verification signals. A
+//! fake runner stands in for the sandbox and serves on the same port the
+//! confined app would.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,8 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::*;
 
-/// One run: command, port, socket directory, call id.
-type Run = (String, u16, std::path::PathBuf, Option<String>);
+/// One run: command, port, call id.
+type Run = (String, u16, Option<String>);
 
 /// Stands in for the sandboxed runner, by command.
 #[derive(Default)]
@@ -40,8 +40,6 @@ impl Drop for CountDrop {
     }
 }
 
-/// Serve on the app's socket on Linux (the relay connects there) and on its
-/// loopback port on macOS (there is no relay).
 /// A port nothing is listening on, for the app's own server.
 fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -51,30 +49,15 @@ fn free_port() -> u16 {
         .port()
 }
 
-async fn serve(socket: std::path::PathBuf, port: u16) -> AppExit {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = port;
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            tokio::spawn(hello(stream));
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = socket;
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap();
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            tokio::spawn(hello(stream));
-        }
+async fn serve(port: u16) -> AppExit {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        tokio::spawn(hello(stream));
     }
 }
 
@@ -95,23 +78,19 @@ impl AppRunner for FakeRunner {
         self.runs.lock().unwrap().push((
             request.command.clone(),
             request.port,
-            request.ingress_dir.clone(),
             request.call_id.clone(),
         ));
         let mut guard = CountDrop(self.dropped.clone(), true);
-        let socket = request
-            .ingress_dir
-            .join(forge_tools::sandbox::INGRESS_SOCKET_NAME);
         let log = request.log.clone();
         let exit = match request.command.as_str() {
             "serve" => {
                 log.push(format!("ready on http://localhost:{}/\n", request.port).as_bytes());
-                serve(socket, request.port).await
+                serve(request.port).await
             }
             "serve-slowly" => {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 log.push(b"ready\n");
-                serve(socket, request.port).await
+                serve(request.port).await
             }
             "crash" => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -124,16 +103,14 @@ impl AppRunner for FakeRunner {
             }
             "exit-later" => {
                 tokio::select! {
-                    exit = serve(socket, request.port) => exit,
+                    exit = serve(request.port) => exit,
                     _ = tokio::time::sleep(Duration::from_millis(800)) => {
                         log.push(b"shutting down\n");
                         AppExit::Exited(Some(0))
                     }
                 }
             }
-            "unstartable" => AppExit::SpawnFailed(
-                "starting the app needs socat, which relays it out of the sandbox".into(),
-            ),
+            "unstartable" => AppExit::SpawnFailed("the sandbox is unavailable on this host".into()),
             other => panic!("no fake app {other}"),
         };
         guard.1 = false;
@@ -354,83 +331,11 @@ async fn app_start_runs_the_app_and_waits_until_it_answers() {
     assert_eq!((command.as_str(), *task_port), ("serve-slowly", port));
     assert_eq!(url, &app.origin.to_string());
 
-    // The run was given a private socket directory and the call id.
+    // The run was given the port and the call id.
     let runs = runner.runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].1, port);
-    assert_eq!(runs[0].3.as_deref(), Some("c1"));
-}
-
-/// The socket directory goes with the app's task even when nothing stops
-/// the app: here the runtime shuts down under it (as when Forge quits).
-#[test]
-fn the_socket_directory_goes_when_the_app_task_is_dropped() {
-    let dir = tempdir().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let socket_dir = runtime.block_on(async {
-        let (mut session, runner) = session(dir.path()).await;
-        apply(
-            &mut session,
-            "c1",
-            "app_start",
-            json!({"command": "serve", "port": free_port()}),
-        )
-        .await;
-        let socket_dir = runner.runs.lock().unwrap()[0].2.clone();
-        assert!(socket_dir.exists());
-        socket_dir
-    });
-    drop(runtime);
-    assert!(!socket_dir.exists(), "{socket_dir:?} was left behind");
-}
-
-/// The socket directory is nowhere the sandbox can write: not under the
-/// session's temp directory (bound into every sandbox), private to the user,
-/// and gone once the app stops. A link the sandbox planted where the old
-/// layout put it changes nothing.
-#[tokio::test]
-async fn the_socket_directory_is_out_of_the_sandboxs_reach() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempdir().unwrap();
-    let (mut session, runner) = session(dir.path()).await;
-    let tmp = session
-        .tool_ctx
-        .session_tmp
-        .as_ref()
-        .unwrap()
-        .path()
-        .to_path_buf();
-    // What a sandboxed command could leave behind: `ingress` pointing at a
-    // folder of the user's that has an `app-1` in it.
-    let victim = tempdir().unwrap();
-    std::fs::create_dir_all(victim.path().join("app-1")).unwrap();
-    std::fs::write(victim.path().join("app-1/precious"), "keep me").unwrap();
-    std::os::unix::fs::symlink(victim.path(), tmp.join("ingress")).unwrap();
-
-    apply(
-        &mut session,
-        "c1",
-        "app_start",
-        json!({"command": "serve", "port": free_port()}),
-    )
-    .await;
-    let socket_dir = runner.runs.lock().unwrap()[0].2.clone();
-    assert!(
-        !socket_dir.starts_with(&tmp),
-        "{socket_dir:?} is under {tmp:?}"
-    );
-    assert!(!socket_dir.starts_with(victim.path()), "{socket_dir:?}");
-    assert!(
-        victim.path().join("app-1/precious").exists(),
-        "nothing outside was touched"
-    );
-    let meta = std::fs::symlink_metadata(&socket_dir).unwrap();
-    assert!(meta.is_dir() && !meta.file_type().is_symlink());
-    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
-
-    apply(&mut session, "c2", "app_stop", json!({})).await;
-    assert!(!socket_dir.exists(), "removed when the app stops");
-    assert!(victim.path().join("app-1/precious").exists());
+    assert_eq!(runs[0].2.as_deref(), Some("c1"));
 }
 
 /// A stopped app is a success, not a failure; the host port closes and
@@ -543,9 +448,7 @@ async fn a_second_start_replaces_the_first() {
     assert!(get(second.origin).await.is_some());
     assert!(get(first.origin).await.is_none());
     assert_eq!(runner.dropped.load(Ordering::SeqCst), 1);
-    // Each start had its own socket directory.
-    let runs = runner.runs.lock().unwrap().clone();
-    assert_ne!(runs[0].2, runs[1].2);
+    assert_eq!(runner.runs.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -745,7 +648,7 @@ async fn an_app_that_cannot_start_says_why() {
     assert!(
         result
             .content
-            .starts_with("failed · could not start the app: starting the app needs socat"),
+            .starts_with("failed · could not start the app: the sandbox is unavailable"),
         "{}",
         result.content
     );

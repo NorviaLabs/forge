@@ -26,7 +26,7 @@ const FILESYSTEM: &[&str] = &["Operation not permitted", "Read-only file system"
 /// Filesystem explanations include a resource or access type only when the
 /// diagnostic names it clearly; ambiguous errors keep the generic boundary
 /// explanation.
-pub fn explain_denial(output: &str, workspace_root: &Path) -> Option<String> {
+pub fn explain_denial(output: &str, _workspace_root: &Path) -> Option<String> {
     const NETWORK: &[&str] = &[
         "Could not resolve host",
         "Temporary failure in name resolution",
@@ -75,34 +75,12 @@ pub fn explain_denial(output: &str, workspace_root: &Path) -> Option<String> {
         return Some(CREDENTIAL_EXPLANATION.into());
     }
 
-    // Linux reports a blocked write as a missing path, not as a permission
-    // error: masked and unbound paths genuinely do not exist inside the
-    // sandbox. bash says "No such file or directory"; dash (Debian/Ubuntu
-    // `sh`, and therefore the `exec_command` default) says "Directory
-    // nonexistent". Either string is also a common legitimate error, so
-    // matching on it alone would blame the sandbox for every typo — which is
-    // worse than saying nothing.
-    //
-    // The distinguishing fact is *which* path is missing. Inside the sandbox
-    // an absolute path outside the workspace really is absent, and that is the
-    // boundary. A missing file inside the workspace is an ordinary mistake and
-    // is left alone.
-    const MISSING: &[&str] = &["No such file or directory", "Directory nonexistent"];
-    if let Some(line) = output.lines().find(|line| {
-        MISSING.iter().any(|sig| line.contains(sig))
-            && missing_path_is_sandbox_boundary(line, workspace_root)
-    }) {
-        return Some(filesystem_explanation(line));
-    }
     None
 }
 
 fn filesystem_explanation(line: &str) -> String {
     let resource = denied_resource(line);
     let access = filesystem_access(line);
-    let missing =
-        line.contains("No such file or directory") || line.contains("Directory nonexistent");
-
     let mut explanation = String::from("blocked by the sandbox: ");
     match (access, resource.as_deref()) {
         (Some(access), Some(resource)) => {
@@ -121,12 +99,6 @@ fn filesystem_explanation(line: &str) -> String {
          cache, and .forge is read-only inside the workspace; files holding credentials \
          (such as ~/.ssh) cannot be read. ",
     );
-    if missing {
-        explanation.push_str(
-            "On Linux a path outside the boundary does not exist inside the sandbox, so it \
-             reports as missing rather than forbidden; on macOS it reports as denied. ",
-        );
-    }
     explanation.push_str("This is not a file-permission problem on disk.");
     explanation
 }
@@ -138,28 +110,15 @@ fn filesystem_explanation(line: &str) -> String {
 /// if any. Only ever a proposal: the user sees it on the approval card and
 /// decides; nothing is granted from output on its own.
 pub fn denied_path(output: &str) -> Option<String> {
-    denied_path_on(output, cfg!(target_os = "linux"))
-}
-
-/// On Linux a path outside the boundary does not exist inside the sandbox,
-/// so the refusal reads as a missing file, not a denial.
-fn denied_path_on(output: &str, linux: bool) -> Option<String> {
-    const MISSING: [&str; 2] = ["No such file or directory", "Directory nonexistent"];
     output
         .lines()
-        .filter(|line| {
-            FILESYSTEM.iter().any(|marker| line.contains(marker))
-                || (linux && MISSING.iter().any(|marker| line.contains(marker)))
-        })
+        .filter(|line| FILESYSTEM.iter().any(|marker| line.contains(marker)))
         .filter_map(denied_resource)
         .next_back()
 }
 
 pub(crate) fn denied_resource(line: &str) -> Option<String> {
-    let marker = FILESYSTEM
-        .iter()
-        .chain(["No such file or directory", "Directory nonexistent"].iter())
-        .find_map(|marker| line.find(marker))?;
+    let marker = FILESYSTEM.iter().find_map(|marker| line.find(marker))?;
     let candidates = line[..marker]
         .split_whitespace()
         .chain(line[marker..].split_whitespace());
@@ -198,104 +157,34 @@ fn filesystem_access(line: &str) -> Option<&'static str> {
     .then_some("read")
 }
 
-/// A missing file under a system-readable root is an ordinary platform or
-/// installation difference, not evidence that the sandbox hid it. This keeps
-/// macOS-only probes such as `/etc/os-release` from becoming approval prompts,
-/// while preserving the Linux ENOENT signal for masked user paths and `/tmp`.
-fn missing_path_is_sandbox_boundary(line: &str, workspace_root: &Path) -> bool {
-    let Some(resource) = denied_resource(line) else {
-        return mentions_path_outside(line, workspace_root);
-    };
-    if !path_is_outside(&resource, workspace_root) {
-        return false;
-    }
-    if filesystem_access(line) == Some("read") && is_system_read_root(Path::new(&resource)) {
-        return false;
-    }
-    true
-}
-
-fn path_is_outside(resource: &str, workspace_root: &Path) -> bool {
-    let root = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    !Path::new(resource).starts_with(root)
-}
-
-fn is_system_read_root(path: &Path) -> bool {
-    [
-        "/System",
-        "/usr",
-        "/bin",
-        "/sbin",
-        "/Library/Apple",
-        "/Library/Developer",
-        "/Library/Keychains",
-        "/Library/Preferences",
-        "/private/etc",
-        "/etc",
-        "/opt/homebrew",
-        "/private/var/db/timezone",
-        "/private/var/db/DarwinDirectory/local/recordStore.data",
-    ]
-    .iter()
-    .any(|root| path.starts_with(root))
-}
-
 const CREDENTIAL_EXPLANATION: &str =
     "blocked by the sandbox: credentials live in the host secret store, \
      which confined processes cannot read. This is not an invalid token — \
      a host(...) grant projects HTTPS identity for that host into the spawn.";
 
-/// Whether `output` names an absolute path that is not under `workspace_root`.
-///
-/// Deliberately conservative: only absolute paths count, and a path under the
-/// workspace never does. A false positive here tells the agent to stop trying
-/// something that would have worked.
-fn mentions_path_outside(output: &str, workspace_root: &Path) -> bool {
-    let root = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let root = root.to_string_lossy().to_string();
-    output
-        .split(|c: char| c.is_whitespace() || c == ':')
-        .filter(|token| token.starts_with('/') && token.len() > 1)
-        .any(|token| !token.starts_with(&root))
-}
-
 #[cfg(test)]
 mod denial_tests {
     use super::*;
 
-    /// On Linux the boundary reads as a missing file, so that is where the
-    /// directory to propose for a grant comes from; on macOS only a denial
-    /// names it.
     /// GNU coreutils quotes the path before the colon; the quote must not
     /// end up in the path.
     #[test]
     fn a_quoted_gnu_path_is_extracted_without_its_quote() {
-        let line = "touch: cannot touch '/home/u/out/escaped': No such file or directory";
+        let line = "touch: cannot touch '/Users/u/out/escaped': Operation not permitted";
         assert_eq!(
             denied_resource(line).as_deref(),
-            Some("/home/u/out/escaped")
+            Some("/Users/u/out/escaped")
         );
         let bsd = "touch: /tmp/out/escaped: Operation not permitted";
         assert_eq!(denied_resource(bsd).as_deref(), Some("/tmp/out/escaped"));
     }
 
     #[test]
-    fn a_linux_missing_path_is_proposed_for_a_grant() {
-        let output = "bash: line 1: /tmp/out/x.txt: No such file or directory";
-        assert_eq!(
-            denied_path_on(output, true).as_deref(),
-            Some("/tmp/out/x.txt")
-        );
-        assert_eq!(denied_path_on(output, false), None);
+    fn only_a_refusal_is_proposed_for_a_grant() {
+        let missing = "bash: line 1: /tmp/out/x.txt: No such file or directory";
+        assert_eq!(denied_path(missing), None);
         let denied = "touch: /tmp/out/x.txt: Operation not permitted";
-        assert_eq!(
-            denied_path_on(denied, false).as_deref(),
-            Some("/tmp/out/x.txt")
-        );
+        assert_eq!(denied_path(denied).as_deref(), Some("/tmp/out/x.txt"));
     }
 
     #[test]
@@ -415,29 +304,14 @@ mod denial_tests {
         );
     }
 
-    /// Linux reports a blocked write as a *missing* file, because the path
-    /// genuinely does not exist inside the sandbox. Recognised only when the
-    /// missing path lies outside the workspace.
     #[test]
-    fn a_missing_path_outside_the_workspace_is_named_as_the_boundary() {
+    fn a_missing_path_outside_the_workspace_is_not_a_denial() {
         let ws = ws();
         let out = "bash: line 1: /tmp/.tmpABCDEF/nope.txt: No such file or directory";
-        let explained = explain_denial(out, ws.path()).expect("must be recognised");
-        assert!(explained.contains("does not exist inside the sandbox"));
+        assert!(explain_denial(out, ws.path()).is_none());
     }
 
-    /// dash, the default `sh` on Debian/Ubuntu and therefore `exec_command`'s
-    /// default shell, uses a different ENOENT string than bash. Captured from
-    /// the Linux CI failure of `exec_command_cannot_write_outside_the_workspace`.
-    #[test]
-    fn dash_missing_path_outside_the_workspace_is_named_as_the_boundary() {
-        let ws = ws();
-        let out = "sh: 1: cannot create /tmp/.tmpABCDEF/nope.txt: Directory nonexistent";
-        let explained = explain_denial(out, ws.path()).expect("must be recognised");
-        assert!(explained.contains("does not exist inside the sandbox"));
-    }
-
-    /// ...but a missing file *inside* the workspace is an ordinary mistake and
+    /// A missing file *inside* the workspace is an ordinary mistake and
     /// must not be blamed on the sandbox. This is the case that stops every
     /// typo being reported as a policy decision.
     #[test]
@@ -498,10 +372,8 @@ mod denial_tests {
 /// Where a confined command may reach the network.
 ///
 /// Produced by whoever starts the egress proxy and carried on `ToolContext`,
-/// so every shell spawn is confined the same way. Both fields are needed
-/// because the two platforms route differently: macOS reaches the proxy over a
-/// loopback port, Linux over a Unix socket bind-mounted past its network
-/// namespace.
+/// so every shell spawn is confined the same way. The proxy listens on a
+/// loopback port and can also serve plain requests over a Unix socket.
 #[derive(Debug, Clone)]
 pub struct EgressGrant {
     pub proxy_port: u16,

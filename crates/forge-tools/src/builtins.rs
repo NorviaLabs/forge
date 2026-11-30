@@ -24,7 +24,7 @@ pub(crate) fn schema_for<T: JsonSchema>() -> Value {
 /// reach the whole tree it goes on to fork.
 ///
 /// `kill_on_drop` only signals the *direct* child. The real work is usually a
-/// grandchild: a sandbox wrapper (`sandbox-exec`/`bwrap`) execs a shell that
+/// grandchild: a sandbox wrapper (`sandbox-exec`) execs a shell that
 /// forks `sleep`, and killing the wrapper leaves the shell running to execute
 /// its side effects after cancellation. A dedicated group makes every
 /// descendant reachable. No-op off unix, where `kill_on_drop` stays the

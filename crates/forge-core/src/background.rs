@@ -1647,50 +1647,6 @@ mod tests {
             );
         }
 
-        /// A child that left the job's process group (`setsid`) is stopped
-        /// with the job too: the job runs in its own process space.
-        #[tokio::test]
-        // Process namespaces are Linux-only.
-        #[cfg(target_os = "linux")]
-        async fn cancelling_a_background_shell_stops_a_detached_child() {
-            let dir = tempdir().unwrap();
-            let marker = dir.path().join("detached-marker");
-            let mut s = session(dir.path()).await;
-            s.set_workspace_trusted(true);
-            assert!(s.set_approve_all(true));
-            let command = format!(
-                "setsid sh -c 'while true; do date > {}; sleep 0.1; done' >/dev/null 2>&1 & sleep 30",
-                marker.display()
-            );
-            let id = s
-                .spawn_background_shell(command, "detached".into())
-                .await
-                .unwrap();
-            for _ in 0..50 {
-                if marker.exists() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            assert!(marker.exists(), "the detached child started");
-            assert!(s.cancel_background_task(id));
-            assert_eq!(
-                wait_terminal(&mut s, id).await,
-                super::BackgroundTaskStatus::Cancelled
-            );
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            let before = std::fs::metadata(&marker).unwrap().modified().unwrap();
-            tokio::time::sleep(Duration::from_millis(600)).await;
-            let after = std::fs::metadata(&marker).unwrap().modified().unwrap();
-            let _ = std::process::Command::new("pkill")
-                .args(["-f", &marker.display().to_string()])
-                .status();
-            assert_eq!(
-                before, after,
-                "the detached child outlived the cancelled job"
-            );
-        }
-
         #[tokio::test]
         async fn retiring_a_session_drains_and_cancels_background_work() {
             let dir = tempdir().unwrap();

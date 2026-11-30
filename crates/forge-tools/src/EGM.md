@@ -291,7 +291,7 @@ Subdirectories:
 - Filesystem reads and writes in the workspace and the session temp directory;
   patches, edits, and writes modify repository files.
 - Spawns shells, git, background jobs, PTY/pipe sessions, and subagent work.
-- Starts loopback TCP listeners and (on Linux/macOS sandbox paths) Unix socket
+- Starts loopback TCP listeners and optional Unix socket
   files for the egress proxy; logs connection events.
 - Reads process environment variables (provider keys, API keys, proxy vars) and
   rewrites the child environment.

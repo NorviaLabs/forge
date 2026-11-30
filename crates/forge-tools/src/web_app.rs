@@ -173,7 +173,7 @@ pub struct RunningApp {
     pub command: String,
     /// The port inside the sandbox.
     pub port: u16,
-    /// Where the host reaches it (the ingress relay).
+    /// Where the host reaches it: the app's own loopback port.
     pub origin: SocketAddr,
 }
 
@@ -187,8 +187,6 @@ pub struct AppRunRequest {
     /// The session's network, as for any confined command.
     pub egress: Option<Arc<crate::sandbox::EgressGrant>>,
     pub session_tmp: Option<std::path::PathBuf>,
-    /// Where the relay inside the sandbox creates the app's socket.
-    pub ingress_dir: std::path::PathBuf,
     pub credential_env_names: Arc<[String]>,
     /// The `app_start` call, for the egress audit trail.
     pub call_id: Option<String>,
@@ -212,8 +210,7 @@ pub trait AppRunner: Send + Sync {
     async fn run(&self, request: AppRunRequest) -> AppExit;
 }
 
-/// The real runner: the command confined like `bash`, with the ingress
-/// relay that offers its port to the host.
+/// Runs the command confined like `bash`, with access to its loopback port.
 #[derive(Debug, Default)]
 pub struct SandboxedAppRunner;
 
@@ -232,7 +229,7 @@ impl AppRunner for SandboxedAppRunner {
                 confined: true,
                 egress_label: request.call_id.as_deref(),
                 credential_env_names: &request.credential_env_names,
-                ingress: Some((&request.ingress_dir, request.port)),
+                ingress: Some(request.port),
             })
             .await;
         let mut spec = match spec {
@@ -472,19 +469,13 @@ mod tests {
         assert_eq!(slot.get(), Some(app(2)));
     }
 
-    fn request(
-        workspace: &std::path::Path,
-        ingress: &std::path::Path,
-        command: &str,
-        port: u16,
-    ) -> AppRunRequest {
+    fn request(workspace: &std::path::Path, command: &str, port: u16) -> AppRunRequest {
         AppRunRequest {
             command: command.into(),
             port,
             workspace_root: workspace.to_path_buf(),
             egress: None,
             session_tmp: None,
-            ingress_dir: ingress.to_path_buf(),
             credential_env_names: Arc::from(Vec::<String>::new()),
             call_id: Some("app-start-1".into()),
             log: AppLog::new(),
@@ -496,35 +487,19 @@ mod tests {
         crate::sandbox::availability().is_ok() && crate::sandbox::ingress_supported()
     }
 
-    /// GET `path` from the app: through its socket on Linux, on its own
-    /// loopback port on macOS.
-    async fn get_app(ingress: &std::path::Path, port: u16, path: &str) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            use std::io::{Read, Write};
-            let _ = port;
-            let socket = ingress.join(crate::sandbox::INGRESS_SOCKET_NAME);
-            let mut stream = crate::ingress::connect_app_socket(&socket).ok()?;
-            let _ = stream.write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes());
-            let mut body = String::new();
-            let _ = stream.read_to_string(&mut body);
-            (!body.is_empty()).then_some(body)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let _ = ingress;
-            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .ok()?;
-            stream
-                .write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes())
-                .await
-                .ok()?;
-            let mut body = String::new();
-            stream.read_to_string(&mut body).await.ok()?;
-            (!body.is_empty()).then_some(body)
-        }
+    /// GET `path` from the app on its own loopback port.
+    async fn get_app(port: u16, path: &str) -> Option<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        stream
+            .write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes())
+            .await
+            .ok()?;
+        let mut body = String::new();
+        stream.read_to_string(&mut body).await.ok()?;
+        (!body.is_empty()).then_some(body)
     }
 
     /// Where the sandbox cannot offer an app out, nothing starts, and the
@@ -535,11 +510,9 @@ mod tests {
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
-        let ingress = tempfile::tempdir().unwrap();
         let exit = SandboxedAppRunner
             .run(request(
                 workspace.path(),
-                ingress.path(),
                 "echo started > started.txt",
                 5173,
             ))
@@ -547,22 +520,19 @@ mod tests {
         let AppExit::SpawnFailed(reason) = exit else {
             panic!("{exit:?}");
         };
-        assert!(
-            reason.contains("socat") || reason.contains("sandbox"),
-            "{reason}"
-        );
+        assert!(reason.contains("sandbox"), "{reason}");
         assert!(
             !workspace.path().join("started.txt").exists(),
             "nothing ran"
         );
     }
 
-    /// A confined app answers through its socket, its output reaches the
+    /// A confined app answers on its port, its output reaches the
     /// log, and dropping the run stops it.
     #[tokio::test]
     async fn a_confined_app_is_served_until_dropped() {
         if !can_serve_app() {
-            return; // needs the sandbox and its ingress (CI installs both)
+            return; // needs a host that can confine processes
         }
         let workspace = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -570,14 +540,12 @@ mod tests {
             "served from the sandbox",
         )
         .unwrap();
-        let ingress = tempfile::tempdir().unwrap();
         let port = {
             let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             probe.local_addr().unwrap().port()
         };
         let request = request(
             workspace.path(),
-            ingress.path(),
             &format!("echo starting; exec python3 -m http.server {port} --bind 127.0.0.1"),
             port,
         );
@@ -586,7 +554,7 @@ mod tests {
         let mut body = String::new();
         for _ in 0..100 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let Some(answer) = get_app(ingress.path(), port, "/index.html").await else {
+            let Some(answer) = get_app(port, "/index.html").await else {
                 continue;
             };
             body = answer;
@@ -605,7 +573,7 @@ mod tests {
         let mut stopped = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if get_app(ingress.path(), port, "/").await.is_none() {
+            if get_app(port, "/").await.is_none() {
                 stopped = true;
                 break;
             }
@@ -616,13 +584,11 @@ mod tests {
     #[tokio::test]
     async fn an_app_that_exits_reports_its_code_and_output() {
         if !can_serve_app() {
-            return; // needs the sandbox and its ingress (CI installs both)
+            return; // needs a host that can confine processes
         }
         let workspace = tempfile::tempdir().unwrap();
-        let ingress = tempfile::tempdir().unwrap();
         let request = request(
             workspace.path(),
-            ingress.path(),
             "echo 'Error: Cannot find module vite' >&2; exit 3",
             5173,
         );

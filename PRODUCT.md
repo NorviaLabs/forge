@@ -6,7 +6,7 @@
 
 desktop
 
-Tauri 2 desktop app (Rust core, Svelte webview UI) on macOS and Linux. Not web, iOS, or Android; there is no native Windows build. The terminal UI was removed on 2026-11-10.
+Tauri 2 desktop app (Rust core, Svelte webview UI) on macOS only. The terminal UI was removed on 2026-11-10.
 
 ## Users
 
@@ -33,7 +33,7 @@ Most terminal coding agents optimize the prompt-to-patch loop around an agent yo
 - Launched with `forge` from the repository being worked on (or `FORGE_WORKSPACE`). First launch walks through theme, directory trust, and provider connect.
 - Used in the user's own terminal emulator, alongside or instead of tmux. Minimum frame is 80×18; wider frames add persistent columns.
 - Keyboard-first, with Vim-style editing. Also works with a mouse.
-- Agent shell commands run inside an OS sandbox (Seatbelt on macOS; bubblewrap + socat on Linux/WSL2). Network egress is denied by default and opened through explicit host rules.
+- Agent shell commands run inside an OS sandbox (macOS Seatbelt). Network egress is denied by default and opened through explicit host rules.
 - Sessions, transcripts, task state, and queued follow-ups persist in a local SQLite journal and survive restarts.
 - GitHub workflow through `gh`: browsing issues, issue sessions, and PR/check views. Nothing is pushed, PR'd, or merged without an explicit keypress.
 

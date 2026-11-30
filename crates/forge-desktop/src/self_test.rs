@@ -292,25 +292,16 @@ fn config_failures(app: &tauri::AppHandle) -> Vec<String> {
     failures
 }
 
-/// D00: the only listeners this process may hold are the session's
-/// loopback egress proxy (TCP) and, on Linux, its egress Unix socket. macOS
-/// routes the sandbox to the loopback port and binds no socket at all.
+/// D00: the only listener this process may hold is the session's loopback
+/// egress proxy (TCP). The sandbox reaches that port, so no Unix socket is
+/// bound at all.
 fn listener_failures() -> Vec<String> {
     let mut failures = tcp_listener_failures();
     match listening_unix() {
         Ok(paths) => {
-            let egress = |path: &String| {
-                std::path::Path::new(path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with("forge-egress-") && name.ends_with(".sock")
-                    })
-            };
-            let expected = usize::from(cfg!(target_os = "linux"));
-            if paths.len() != expected || !paths.iter().all(egress) {
+            if !paths.is_empty() {
                 failures.push(format!(
-                    "expected {expected} egress Unix socket(s) and no other, found {paths:?}"
+                    "expected no Unix socket listeners, found {paths:?}"
                 ));
             }
         }
@@ -355,29 +346,9 @@ fn listening_tcp() -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Filesystem paths of Unix sockets this process listens on.
-#[cfg(target_os = "linux")]
-fn listening_unix() -> Result<Vec<String>, String> {
-    // `ss -xlpn`: listening Unix sockets with their owning processes.
-    let output = std::process::Command::new("ss")
-        .args(["-xlpn"])
-        .output()
-        .map_err(|error| format!("ss: {error}"))?;
-    let me = format!("pid={},", std::process::id());
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(text
-        .lines()
-        .filter(|line| line.contains(&me))
-        .filter_map(|line| line.split_whitespace().nth(4))
-        .filter(|path| path.starts_with('/'))
-        .map(str::to_string)
-        .collect())
-}
-
 /// Filesystem paths of Unix sockets this process has bound. On macOS a
 /// connected client socket has no path of its own in `lsof`; a bound
 /// (listening) socket shows its path.
-#[cfg(not(target_os = "linux"))]
 fn listening_unix() -> Result<Vec<String>, String> {
     let output = std::process::Command::new("lsof")
         .args(["-nP", "-a", "-p"])

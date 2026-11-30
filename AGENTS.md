@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## Project Overview
 
-Forge is a Rust workspace for an AI coding-agent harness with a desktop app. `cargo build` builds both binaries: `forge-desktop` (the Tauri app, `crates/forge-desktop`) and `forge` (`crates/forge-cli`, which opens the app and runs `forge bench`). The desktop crate's build script builds its web UI (`crates/forge-desktop/ui`, Svelte, pnpm); Linux also needs the WebKitGTK/GTK development packages. Shipping as `Forge.app` / `.dmg` is `npx @tauri-apps/cli@2 build --bundles app,dmg` from `crates/forge-desktop` (bundling is enabled in `tauri.conf.json`, ad-hoc signed; `Info.plist` supplies the TCC usage strings). App icons are generated from `crates/forge-desktop/icons/icon.png` by `icons/render.sh`; `icon.svg` is the design source.
+Forge is a Rust workspace for an AI coding-agent harness with a desktop app. `cargo build` builds both binaries: `forge-desktop` (the Tauri app, `crates/forge-desktop`) and `forge` (`crates/forge-cli`, which opens the app and runs `forge bench`). The desktop crate's build script builds its web UI (`crates/forge-desktop/ui`, Svelte, pnpm). Shipping as `Forge.app` / `.dmg` is `npx @tauri-apps/cli@2 build --bundles app,dmg` from `crates/forge-desktop` (bundling is enabled in `tauri.conf.json`, ad-hoc signed; `Info.plist` supplies the TCC usage strings). App icons are generated from `crates/forge-desktop/icons/icon.png` by `icons/render.sh`; `icon.svg` is the design source.
 
 Key crates:
 

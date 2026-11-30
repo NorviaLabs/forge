@@ -30,27 +30,16 @@ pub struct ComputerUseSettingsView {
     pub web_check_unsupported: Option<String>,
 }
 
-/// Whether web check can run on this machine: Linux or macOS, a working
-/// sandbox, and a way to offer the app out of it (socat on Linux).
-pub fn web_check_support(
-    platform: bool,
-    sandbox: Result<(), String>,
-    ingress: bool,
-) -> Result<(), String> {
+/// Whether web check can run on this machine: macOS, with a working sandbox
+/// that offers the app on its own loopback port.
+pub fn web_check_support(platform: bool, sandbox: Result<(), String>) -> Result<(), String> {
     if !platform {
-        return Err("Web check runs on Linux and macOS for now.".into());
+        return Err("Web check runs on macOS only.".into());
     }
     if let Err(reason) = sandbox {
         return Err(format!(
             "Needs the sandbox, which is not available here: {reason}"
         ));
-    }
-    if !ingress {
-        return Err(
-            "Needs socat, which relays the app out of the sandbox. Install it (for example \
-             `apt install socat`)."
-                .into(),
-        );
     }
     Ok(())
 }
@@ -180,25 +169,22 @@ mod tests {
     fn chrome() -> FoundBrowser {
         FoundBrowser {
             name: "Google Chrome".into(),
-            path: "/usr/bin/google-chrome".into(),
+            path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
         }
     }
 
-    /// Web check needs Linux or macOS, the sandbox and an ingress; each
-    /// missing piece is named, the most basic first.
+    /// Web check needs macOS and the sandbox; each missing piece is named,
+    /// the most basic first.
     #[test]
     fn web_check_support_names_what_is_missing() {
-        assert_eq!(web_check_support(true, Ok(()), true), Ok(()));
-        let platform = web_check_support(false, Ok(()), true).unwrap_err();
-        assert!(platform.contains("Linux"), "{platform}");
-        let no_sandbox =
-            web_check_support(true, Err("bubblewrap is not installed".into()), true).unwrap_err();
+        assert_eq!(web_check_support(true, Ok(())), Ok(()));
+        let platform = web_check_support(false, Ok(())).unwrap_err();
+        assert!(platform.contains("macOS"), "{platform}");
+        let no_sandbox = web_check_support(true, Err("sandbox-exec not found".into())).unwrap_err();
         assert!(
-            no_sandbox.contains("bubblewrap is not installed"),
+            no_sandbox.contains("sandbox-exec not found"),
             "{no_sandbox}"
         );
-        let no_relay = web_check_support(true, Ok(()), false).unwrap_err();
-        assert!(no_relay.contains("socat"), "{no_relay}");
     }
 
     #[test]
@@ -207,9 +193,12 @@ mod tests {
             ComputerUseSettings::default(),
             vec![chrome()],
             Ok(()),
-            Err("Needs socat.".into()),
+            Err("Needs the sandbox.".into()),
         );
-        assert_eq!(view.web_check_unsupported.as_deref(), Some("Needs socat."));
+        assert_eq!(
+            view.web_check_unsupported.as_deref(),
+            Some("Needs the sandbox.")
+        );
         assert!(view.settings.web_check.enabled, "on by default");
     }
 
@@ -261,11 +250,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_found_and_wayland_are_explained() {
+    fn nothing_found_and_a_missing_permission_are_explained() {
         let view = settings_view(
             ComputerUseSettings::default(),
             vec![],
-            Err(Unsupported::Wayland),
+            Err(Unsupported::Accessibility),
             Ok(()),
         );
         assert_eq!(
@@ -276,7 +265,7 @@ mod tests {
             .desktop_unsupported
             .as_deref()
             .unwrap()
-            .starts_with("Needs an X11 session."));
+            .starts_with("Needs Accessibility permission"));
     }
 
     /// A chosen program that is gone is a problem even when others exist.

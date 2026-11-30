@@ -21,8 +21,7 @@ cd forge
 cargo build --locked
 ```
 
-The desktop app's build script also needs Node.js and pnpm (through Corepack),
-and on Linux the WebKitGTK and GTK development packages.
+The desktop app's build script also needs Node.js and pnpm (through Corepack).
 
 To run the app the way users do, build the macOS bundle instead of the bare
 binary (`crates/forge-desktop`'s `tauri.conf.json` enables it, ad-hoc signed):

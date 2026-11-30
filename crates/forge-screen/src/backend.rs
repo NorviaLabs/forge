@@ -1,8 +1,8 @@
 //! The platform boundary: what desktop control needs from a display.
 //!
 //! Everything above this trait (consent, the screen lease, takeover, the
-//! Forge-window guard, scaling, the tools) is platform-neutral. Linux X11
-//! implements it today; macOS is a second implementation of the same trait.
+//! Forge-window guard, scaling, the tools) is platform-neutral; macOS
+//! CoreGraphics implements it.
 
 use thiserror::Error;
 
@@ -116,10 +116,6 @@ pub trait ScreenBackend: Send + Sync {
 /// Why desktop control cannot run here.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Unsupported {
-    #[error("Needs an X11 session. This is a Wayland session, where other apps' windows cannot be seen or controlled.")]
-    Wayland,
-    #[error("No display: DISPLAY is not set.")]
-    NoDisplay,
     #[error("Desktop control is not available on {0} yet.")]
     Platform(&'static str),
     #[error("Needs Screen Recording permission for Forge: System Settings → Privacy & Security → Screen Recording, then reopen Forge.")]
@@ -138,20 +134,10 @@ impl Unsupported {
     }
 }
 
-/// Decide whether this session can be controlled, from its environment,
-/// before connecting. `env` reads a variable.
-pub fn session_support(env: &dyn Fn(&str) -> Option<String>) -> Result<(), Unsupported> {
-    if cfg!(target_os = "linux") {
-        let set = |name: &str| env(name).is_some_and(|value| !value.is_empty());
-        let wayland_session = env("XDG_SESSION_TYPE").is_some_and(|kind| kind == "wayland");
-        if wayland_session || (set("WAYLAND_DISPLAY") && !set("DISPLAY")) {
-            return Err(Unsupported::Wayland);
-        }
-        if !set("DISPLAY") {
-            return Err(Unsupported::NoDisplay);
-        }
-        Ok(())
-    } else if cfg!(target_os = "macos") {
+/// Whether this platform can be controlled at all, before connecting. The
+/// permissions are checked when connecting.
+pub fn session_support() -> Result<(), Unsupported> {
+    if cfg!(target_os = "macos") {
         Ok(())
     } else {
         Err(Unsupported::Platform(std::env::consts::OS))
@@ -161,17 +147,6 @@ pub fn session_support(env: &dyn Fn(&str) -> Option<String>) -> Result<(), Unsup
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
-    use std::collections::HashMap;
-
-    #[cfg(target_os = "linux")]
-    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |key| map.get(key).cloned()
-    }
 
     #[test]
     fn rects_contain_their_own_pixels_only() {
@@ -198,41 +173,17 @@ mod tests {
         assert_eq!(frame.pixel(0, 1), [9, 10, 11, 12]);
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_needs_an_x11_display() {
-        assert_eq!(session_support(&env(&[("DISPLAY", ":0")])), Ok(()));
-        assert_eq!(
-            session_support(&env(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "x11")])),
-            Ok(())
-        );
-        assert_eq!(session_support(&env(&[])), Err(Unsupported::NoDisplay));
-        assert_eq!(
-            session_support(&env(&[("WAYLAND_DISPLAY", "wayland-0")])),
-            Err(Unsupported::Wayland)
-        );
-        // XWayland: a DISPLAY exists, but only X clients could be seen.
-        assert_eq!(
-            session_support(&env(&[
-                ("DISPLAY", ":0"),
-                ("WAYLAND_DISPLAY", "wayland-0"),
-                ("XDG_SESSION_TYPE", "wayland"),
-            ])),
-            Err(Unsupported::Wayland)
-        );
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_has_a_display_without_an_environment() {
-        assert_eq!(session_support(&|_| None), Ok(()));
+        assert_eq!(session_support(), Ok(()));
     }
 
     #[test]
     fn unsupported_reasons_read_as_settings_notes() {
-        assert!(Unsupported::Wayland
+        assert!(Unsupported::ScreenRecording
             .to_string()
-            .starts_with("Needs an X11 session."));
+            .starts_with("Needs Screen Recording permission"));
         assert!(Unsupported::Platform("macOS").to_string().contains("macOS"));
     }
 }

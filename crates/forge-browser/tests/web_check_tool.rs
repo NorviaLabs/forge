@@ -1,6 +1,6 @@
 //! The `web_check` tool end to end: a real headless browser, the fixture
-//! app behind the real ingress relay, and the session's app slot set the
-//! way `app_start` sets it.
+//! app on a loopback port, and the session's app slot set the way
+//! `app_start` sets it.
 //!
 //! Needs a browser (`FORGE_TEST_CHROMIUM` or one on `PATH`); without one the
 //! tests say they were skipped, unless `FORGE_REQUIRE_COMPUTER_TESTS=1`.

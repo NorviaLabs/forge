@@ -10,7 +10,7 @@
 //! whatever `SendEnv` the config names, nothing of Forge's environment is
 //! there to send.
 //!
-//! Connecting runs a preflight: the host is Linux or macOS with `bash`,
+//! Connecting runs a preflight: the host is macOS with `bash`,
 //! `realpath` and `mktemp`, its login shell reads POSIX quoting (every
 //! command and path is sent quoted, see [`super::quote`]), the folder exists
 //! and is a directory (its canonical path becomes the *remote root*), and a
@@ -109,7 +109,9 @@ const NOT_FOUND: i32 = 3;
 /// token (`$3`), so output a shell startup file prints first, forged or
 /// not, is not taken for the answer.
 const PREFLIGHT: &str = r#"p=$1
-printf 'FORGE-PREFLIGHT-%s\0probe=%s\0os=%s\0' "$3" "$2" "$(uname -s 2>/dev/null)"
+os=$(uname -s 2>/dev/null)
+printf 'FORGE-PREFLIGHT-%s\0probe=%s\0os=%s\0' "$3" "$2" "$os"
+[ "$os" = Darwin ] || exit 0
 m=
 for t in realpath mktemp uname cat rm mkdir head tail dirname stat kill sleep; do
   command -v "$t" >/dev/null 2>&1 || m="$m $t"
@@ -363,10 +365,10 @@ fn parse_preflight(
         )));
     }
     match field("os") {
-        Some("Linux") | Some("Darwin") => {}
+        Some("Darwin") => {}
         other => {
             return Err(ToolError::Execution(format!(
-                "{host} runs {}; Forge runs sessions on Linux and macOS hosts",
+                "{host} runs {}; Forge requires a macOS SSH host",
                 other
                     .filter(|os| !os.is_empty())
                     .unwrap_or("an unknown system")
@@ -1858,8 +1860,26 @@ mod tests {
     const PROBE: &str = "a'b\\\\c\"$d `e` f";
 
     fn reply(nonce: &str, root: &str, temp: &str) -> Vec<u8> {
-        format!("FORGE-PREFLIGHT-{nonce}\0probe={PROBE}\0os=Linux\0root={root}\0temp={temp}\0")
+        format!("FORGE-PREFLIGHT-{nonce}\0probe={PROBE}\0os=Darwin\0root={root}\0temp={temp}\0")
             .into_bytes()
+    }
+
+    #[test]
+    fn preflight_refuses_non_macos_hosts() {
+        for os in ["Linux", "Windows_NT"] {
+            let fields = format!("FORGE-PREFLIGHT-n0nce\0probe={PROBE}\0os={os}\0");
+            let error = parse_preflight(
+                "devbox",
+                "/srv/app",
+                PROBE,
+                "n0nce",
+                &answer(&[fields.as_bytes()]),
+            )
+            .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Forge requires a macOS SSH host"));
+        }
     }
 
     fn answer(parts: &[&[u8]]) -> RunOutput {
