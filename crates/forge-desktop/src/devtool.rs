@@ -95,7 +95,14 @@ fn running_bundle() -> Option<PathBuf> {
     contents.parent().map(Path::to_path_buf)
 }
 
-/// Where an install may land, most private first.
+/// Where an install copies the bundle: the system Applications folder, where
+/// Finder and Launchpad look for apps. `~/Applications` is never written to,
+/// but a copy there is still recognised as an install (see `install_dirs`).
+fn install_target() -> PathBuf {
+    PathBuf::from("/Applications")
+}
+
+/// Folders that count as an install location when detecting the running copy.
 fn install_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
@@ -241,10 +248,7 @@ fn install_bundle(app: &AppHandle, bundle: &Path) -> Result<PathBuf, String> {
         }
         let _ = std::fs::write(path, root.display().to_string());
     }
-    let directory = install_dirs()
-        .into_iter()
-        .find(|dir| dir.is_dir())
-        .ok_or_else(|| "No Applications folder to install into".to_string())?;
+    let directory = install_target();
     let target = directory.join(
         bundle
             .file_name()
@@ -448,6 +452,11 @@ mod tests {
             "release"
         );
         assert_eq!(build_profile(None), "release");
+    }
+
+    #[test]
+    fn installs_go_to_the_system_applications_folder() {
+        assert_eq!(install_target(), Path::new("/Applications"));
     }
 
     #[test]

@@ -2184,7 +2184,7 @@
                 role="menuitem"
                 title={devtool.problem ?? devtool.sourceRoot}
                 onclick={() => fromMore(() => devtoolRun("devtool_install", `Installing ${devtool.bundle ?? "this build"}`))}
-              >{devtool.installed ? "Reinstall in ~/Applications" : "Install as an app"}<span class="menu-note">copy this build to ~/Applications</span></button>
+              >{devtool.installed ? "Reinstall in /Applications" : "Install as an app"}<span class="menu-note">copy this build to /Applications</span></button>
               <button
                 type="button"
                 role="menuitem"
