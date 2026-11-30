@@ -41,7 +41,8 @@ pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const INSTALL_HINT: &str =
     "Install Claude Code (https://claude.com/claude-code) and run `claude auth login`, or set FORGE_CLAUDE_PATH.";
 
-/// The `claude` to run: `FORGE_CLAUDE_PATH`, else `claude` on `PATH`.
+/// The `claude` to run: `FORGE_CLAUDE_PATH`, else `claude` on `PATH`, else in
+/// the install directories a Finder launch's `PATH` leaves out.
 pub fn executable() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(EXECUTABLE_ENV).filter(|value| !value.is_empty()) {
         let path = PathBuf::from(path);
@@ -52,7 +53,31 @@ pub fn executable() -> Option<PathBuf> {
     } else {
         "claude"
     };
-    find_on_path(name, std::env::var_os("PATH")?.as_os_str())
+    std::env::var_os("PATH")
+        .and_then(|path| find_on_path(name, &path))
+        .or_else(|| {
+            fallback_dirs()
+                .into_iter()
+                .map(|dir| dir.join(name))
+                .find(|candidate| is_executable(candidate))
+        })
+}
+
+/// A LaunchServices launch inherits only the system default `PATH`
+/// (`/usr/bin:/bin:/usr/sbin:/sbin`), so the `claude` installer's
+/// `~/.local/bin` is invisible. The same directories `devtool` adds for `cargo`.
+fn fallback_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".claude/local"));
+    }
+    if cfg!(unix) {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
 }
 
 fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -512,6 +537,15 @@ mod tests {
             find_on_path("claude", dir.path().as_os_str()),
             Some(plain.clone())
         );
+    }
+
+    #[test]
+    fn a_finder_launch_can_still_find_claude() {
+        let dirs = fallback_dirs();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(dirs.contains(&home.join(".local/bin")));
+        #[cfg(unix)]
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
 
     /// A stand-in `claude` that answers `initialize` like a signed-in one.
