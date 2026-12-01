@@ -244,16 +244,19 @@ export async function runSelfTest(params, sessionId) {
     document.querySelector('button[aria-label="Close settings"]').click();
   } catch (error) { console.error("theme self-test", error); }
 
-  // A slash command completes and runs through the composer's Enter path; it
-  // must not become a model prompt.
+  // Enter stays available for a newline even with slash suggestions open.
+  // Command+Enter runs the command without sending it as a model prompt.
   results.slash_command_ran = false;
   try {
     const box = document.querySelector('textarea[aria-label="Prompt"]');
     box.value = "/help";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     await sleep(50);
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    results.slash_command_ran = await waitFor(() => document.querySelector(".help"), 5000);
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    box.dispatchEvent(enter);
+    const leftToTextarea = !enter.defaultPrevented && box.value === "/help";
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    results.slash_command_ran = leftToTextarea && await waitFor(() => document.querySelector(".help"), 5000);
     document.querySelector('button[aria-label="Close help"]')?.click();
   } catch (error) { console.error("slash self-test", error); }
 

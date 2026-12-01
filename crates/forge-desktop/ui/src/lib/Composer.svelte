@@ -3,6 +3,7 @@
   import Icon from "./Icon.svelte";
   import { filterSlashCommands, slashKeyAction } from "../slash.js";
   import { historyKeyAction } from "../history.js";
+  import { chord, isChord, isMac } from "../keys.js";
 
   let {
     turnState = "idle",
@@ -105,13 +106,11 @@
       open: slashOpen,
       matches: slashMatches,
       index: slashIndex,
-      value: prompt,
     });
     if (action) {
       event.preventDefault();
       if (action.type === "move") slashIndex = action.index;
       else if (action.type === "complete") complete(action.command);
-      else if (action.type === "submit") submit();
       else slashHidden = true;
       return;
     }
@@ -130,7 +129,7 @@
       box?.setSelectionRange(caret, caret);
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (!event.isComposing && isChord(event, "Enter")) {
       event.preventDefault();
       submit();
     }
@@ -166,7 +165,7 @@
     onpaste={paste}
     rows="2"
     aria-label="Prompt"
-    title="↑/↓ cycle prompt history at the first/last line; Esc restores your draft"
+    title={`Enter for a new line; ${chord("Enter")} to send. ↑/↓ cycle prompt history at the first/last line; Esc restores your draft`}
     role="combobox"
     aria-autocomplete="list"
     aria-expanded={slashOpen}
@@ -200,7 +199,7 @@
         {stopping ? "Stopping…" : "Stop"}
       </button>
     {/if}
-    <button class="btn primary" type="submit" disabled={sending || (!prompt.trim() && !images.length) || (images.length > 0 && !imageInput)}>
+    <button class="btn primary" type="submit" title={`Send (${chord("Enter")})`} aria-keyshortcuts={isMac() ? "Meta+Enter" : "Control+Enter"} disabled={sending || (!prompt.trim() && !images.length) || (images.length > 0 && !imageInput)}>
       <Icon name="send" size={13} />
       {sending ? "Sending…" : "Send"}
     </button>

@@ -17,28 +17,13 @@ export function filterSlashCommands(commands, value) {
 }
 
 // Decide what a key does while the slash menu is open. Returns null when the
-// key should proceed normally (notably Enter on an exact command, which
-// submits and runs it).
-export function slashKeyAction(event, { open, matches, index, value }) {
+// key should proceed normally (Enter is left to the composer).
+export function slashKeyAction(event, { open, matches, index }) {
   if (event.isComposing || event.shiftKey || event.altKey) return null;
   if (!open || !matches.length) return null;
   if (event.key === "ArrowDown") return { type: "move", index: (index + 1) % matches.length };
   if (event.key === "ArrowUp") return { type: "move", index: (index - 1 + matches.length) % matches.length };
   if (event.key === "Tab") return { type: "complete", command: matches[index] };
   if (event.key === "Escape") return { type: "hide" };
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-    const match = matches[index];
-    return match && value.trim() !== match.name
-      ? { type: "complete", command: match }
-      : null;
-  }
-  if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
-    const match = matches[index];
-    if (!match) return null;
-    // An exact command submits here; a prefix completes first.
-    return value.trim() === match.name
-      ? { type: "submit" }
-      : { type: "complete", command: match };
-  }
   return null;
 }

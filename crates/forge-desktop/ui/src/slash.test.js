@@ -21,15 +21,15 @@ test("slash completion stops once an argument starts", () => {
   assert.deepEqual(filterSlashCommands(commands, "/nope"), []);
 });
 
-test("slash keys move, complete, hide, or submit an exact command", () => {
+test("slash keys move, complete, and hide without intercepting Enter", () => {
   const state = { open: true, matches: commands, index: 0, value: "/co" };
   assert.deepEqual(slashKeyAction({ key: "ArrowDown" }, state), { type: "move", index: 1 });
   assert.deepEqual(slashKeyAction({ key: "ArrowUp" }, state), { type: "move", index: 3 });
   assert.deepEqual(slashKeyAction({ key: "Tab" }, state), { type: "complete", command: commands[0] });
   assert.deepEqual(slashKeyAction({ key: "Escape" }, state), { type: "hide" });
-  assert.deepEqual(slashKeyAction({ key: "Enter" }, state), { type: "complete", command: commands[0] });
-  assert.deepEqual(slashKeyAction({ key: "Enter" }, { ...state, value: "/help" }), { type: "submit" });
-  assert.deepEqual(slashKeyAction({ key: "Enter", metaKey: true }, state), { type: "complete", command: commands[0] });
+  assert.equal(slashKeyAction({ key: "Enter" }, state), null);
+  assert.equal(slashKeyAction({ key: "Enter" }, { ...state, value: "/help" }), null);
+  assert.equal(slashKeyAction({ key: "Enter", metaKey: true }, state), null);
   assert.equal(slashKeyAction({ key: "Enter", metaKey: true }, { ...state, value: "/help" }), null);
   assert.equal(slashKeyAction({ key: "Enter" }, { ...state, open: false }), null);
 });

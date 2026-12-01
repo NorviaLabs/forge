@@ -377,7 +377,7 @@ Useful in-app commands (type `/` in the composer):
 | Key | Action |
 | --- | --- |
 | ⌘ / Ctrl K | Command palette: files, sessions and actions |
-| Enter / ⌘ ↵ | Send prompt (Shift+Enter for a new line) |
+| ⌘ ↵ | Send prompt (Enter for a new line) |
 | ↑ / ↓ | Cycle this session's prompt history at the first/last line |
 | Esc | Close the open overlay; leave Files or Terminal when no editor, field or terminal has focus; restore your draft when browsing prompt history |
 | ⌘ / Ctrl E | Open Files, or return to the session |

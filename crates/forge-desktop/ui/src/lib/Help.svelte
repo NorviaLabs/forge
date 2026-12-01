@@ -5,7 +5,7 @@
   import { chord } from "../keys.js";
   const shortcuts = [
     [chord("K"), "Command palette: files, sessions and actions"],
-    ["Enter / ⌘ ↵", "Send prompt (Shift+Enter for a new line)"],
+    [chord("Enter"), "Send prompt (Enter for a new line)"],
     ["↑ / ↓", "Cycle this session's prompt history at the first/last line"],
     ["Esc", "Close the open overlay; leave Files or Terminal when no editor, field or terminal has focus; restore your draft when browsing prompt history"],
     [chord("E"), "Open Files, or return to the session"],
